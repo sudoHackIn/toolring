@@ -894,8 +894,27 @@ node scripts/e2e.mjs   # full MCP protocol test over stdio
 ```
 
 CI runs the unit suite on a 3-OS × 4-Node matrix and the E2E protocol test
-on all three OSes. Pushing a `v*` tag runs the full gate then publishes to
-npm and creates a GitHub Release.
+on all three OSes.
+
+### Publishing the CLI
+
+Run **Actions → Release → Run workflow** on `main` to build and test the CLI.
+Download the `npm-package` artifact and unzip it to get the tested tarball.
+
+For the first release, sign in with `npm login` and publish that tarball
+(for example, `npm publish ./toolring-mcp-0.7.0.tgz --access public`).
+Then, in the npm settings for `toolring-mcp`, add a GitHub Actions trusted
+publisher with owner `sudoHackIn`, repository `toolring`, workflow filename
+`release.yml`, and permission to run `npm publish`. Leave the environment
+field empty. Set this up when the next version is ready, as npm requires
+the first successful trusted publish within two days of configuration.
+[npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+
+For each subsequent release, commit a new version in the root `package.json`
+and push its matching tag (for example, `git tag v0.7.1 && git push origin v0.7.1`).
+The workflow publishes the tested tarball to npm using OIDC and attaches it to
+a GitHub Release. Stable versions receive the `latest` dist-tag and prereleases
+receive `next`.
 
 ## License
 

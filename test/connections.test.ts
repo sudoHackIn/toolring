@@ -154,7 +154,7 @@ call-policy:
       - { call: services.status, connection: demo_read }
       - { call: reports.status, connection: demo_read }
 `;
-  writeFileSync(path.join(cwd, "tools.yaml"), crossModule.replace("call: reports.status\n", "call: reports.absent\n"));
+  writeFileSync(path.join(cwd, "tools.yaml"), crossModule.replace(/call: reports\.status$/m, "call: reports.absent"));
   const rejected = await live.callTool({ name: "toolring_reload" });
   assert.ok(rejected.isError);
   assert.match(textOf(rejected), /expected a function export at "reports\.absent"/);

@@ -8,7 +8,7 @@
  *   toolring inspect <config.yaml>    print the tools that would be exposed
  *   toolring call <config.yaml> <tool> [name=value ...]   run a tool once
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { Console } from "node:console";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,8 @@ function usage(error?: string): never {
   const stream = error ? process.stderr : process.stdout;
   stream.write(`Usage:
   toolring --version                       Print the installed package version
+  toolring skill [name]                    Print SKILL.md (default: toolring)
+  toolring skills [name]                   List project skills or print a named SKILL.md
   toolring serve <config.yaml> [--dry-run]   Start an MCP server on stdio
       --dry-run   show what each tool call would run, never execute
   toolring validate <config.yaml>            Validate a config file
@@ -136,6 +138,23 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && argv[0] === "--version") {
     process.stdout.write(packageVersion + "\n");
+    return;
+  }
+  if (argv[0] === "skill" || argv[0] === "skills") {
+    const [command, requestedName, ...extra] = argv;
+    const name = requestedName ?? (command === "skill" ? "toolring" : undefined);
+    if (name === "--help" || name === "-h") usage();
+    if (extra.length) usage(`${command} accepts at most one skill name.`);
+    const directory = new URL("../skills/", import.meta.url);
+    const names = readdirSync(directory, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name).sort();
+    if (name === undefined) {
+      for (const available of names) console.log(available);
+      return;
+    }
+    if (!names.includes(name)) usage(`Unknown skill "${name}". Run toolring skills to list names.`);
+    process.stdout.write(readFileSync(new URL(`${name}/SKILL.md`, directory)));
     return;
   }
   const { cmd, configPath, rest, dryRun, registryPath } = parseArguments(argv);

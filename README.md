@@ -74,6 +74,31 @@ Requires Node 18+.
 
 Run `toolring --version` to print the installed version.
 
+### Project skills for agents
+
+Run `toolring skills` to list the bundled skill names, one per line.
+
+| Export command | When to use the skill |
+|---|---|
+| `toolring skill` | Call published MCP tools and compose Bash pipelines. |
+| `toolring skill toolring-authoring` | Write YAML profiles and configure Bash and module call policies. |
+
+For an agent that reads project skills from `.agents/skills`, install the
+usage skill from the project root:
+
+```sh
+mkdir -p .agents/skills/toolring
+toolring skill > .agents/skills/toolring/SKILL.md
+```
+
+After upgrading Toolring, repeat the export to refresh the project's copy.
+You can give the agent the same instruction for installation and updates:
+
+> Run `toolring skills`. For each name it lists, run `toolring skill <name>`
+> and save its stdout verbatim to `.agents/skills/<name>/SKILL.md` in this
+> project. Create the directory if needed and replace each file only after
+> its export succeeds.
+
 ## Quick start
 
 ```bash

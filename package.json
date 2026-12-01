@@ -1,6 +1,6 @@
 {
   "name": "toolring-mcp",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Expose CLI commands and Node.js handlers as MCP tools and control their use in Bash pipelines with YAML policies.",
   "type": "module",
   "bin": {
@@ -15,6 +15,7 @@
   "files": [
     "bin",
     "dist",
+    "skills",
     "AGENT-INSTRUCTIONS.ru.md",
     "RUN-BASH.ru.md",
     "TOOL-STDOUT.md",

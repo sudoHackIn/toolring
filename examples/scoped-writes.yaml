@@ -1,0 +1,62 @@
+modules:
+  jenkins: ./jenkins/jenkins.mjs
+connections:
+  app_writer:
+    module: postgres
+    urlEnv: TOOLRING_APP_WRITER_URL
+    accessMode: schema-dml
+    schema: app
+
+allow-unpublished-tools: true
+call-policy:
+  scope: all
+  default: deny
+  rules:
+    - { call: postgres.execute_sql, connection: app_writer, allowed-args: [sql], action: allow }
+    - { call: postgres.execute_update, connection: app_writer, allowed-args: [sql], action: allow }
+    - { call: jenkins.getJobInfo, allowed-args: [job], when: { job: mobile/app }, action: allow }
+    - { call: jenkins.buildJob, allowed-args: [job], when: { job: mobile/app }, action: allow }
+
+bash-policy:
+  default: deny
+  rules:
+    - command: kubectl
+      match:
+        positionals: [patch, { oneOf: [configmap, configmaps, cm] }, app-settings]
+        flags:
+          - &context { names: [--context], required: true, value: staging }
+          - &namespace { names: [-n, --namespace], required: true, value: mobile }
+          - &patchType { names: [--type], required: true, value: json }
+          - names: [-p, --patch]
+            required: true
+            value: { jsonPatch: { paths: [/data/logLevel, /data/banner] } }
+      action: allow
+    - command: kubectl
+      match:
+        positionals: [patch, { oneOf: [pod, pods, po] }, { oneOf: [worker-1, worker-2] }]
+        flags:
+          - *context
+          - *namespace
+          - *patchType
+          - names: [-p, --patch]
+            required: true
+            value: { jsonPatch: { paths: [/metadata/labels/reviewed] } }
+      action: allow
+    - { command: app_dml, action: allow }
+    - { command: jenkins_info, action: allow }
+    - { command: jenkins_build, action: allow }
+
+tools:
+  - name: app_dml
+    description: Run DML against explicitly qualified targets in the app schema
+    call: postgres.execute_sql
+    connection: app_writer
+    params: [{ name: sql, type: 'string[]', required: true }]
+  - name: jenkins_info
+    description: Inspect the mobile/app fixture job
+    call: jenkins.getJobInfo
+    params: [{ name: job, required: true, enum: [mobile/app] }]
+  - name: jenkins_build
+    description: Preview a build of the mobile/app fixture job
+    call: jenkins.buildJob
+    params: [{ name: job, required: true, enum: [mobile/app] }]

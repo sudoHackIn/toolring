@@ -1,0 +1,27 @@
+{
+  "manifest_version": "0.2",
+  "name": "toolring",
+  "version": "0.7.0",
+  "description": "Expose CLI commands and Node.js handlers as MCP tools and control their use in Bash pipelines with YAML policies.",
+  "author": {
+    "name": "Toolring contributors",
+    "url": "https://github.com/sudoHackIn/toolring"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/dist/index.js"
+      ],
+      "env": {}
+    }
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/sudoHackIn/toolring",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sudoHackIn/toolring"
+  }
+}

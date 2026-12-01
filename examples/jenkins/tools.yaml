@@ -1,0 +1,11 @@
+modules:
+  jenkins: ./jenkins.mjs
+tools:
+  - name: build_app
+    description: Собрать приложение mobile/app
+    call: jenkins.buildJob
+    params:
+      - { name: job, type: string, enum: [mobile/app], default: mobile/app }
+      - { name: branch, type: string, default: main }
+      - { name: target, type: string, enum: [android, ios], default: android }
+      - { name: runTests, type: boolean, default: true }

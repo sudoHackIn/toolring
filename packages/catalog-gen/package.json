@@ -1,0 +1,17 @@
+{
+  "name": "@sudohackin/toolring-catalog-gen",
+  "version": "0.1.0",
+  "description": "Generate toolring operation metadata from TypeScript types and TSDoc at build time",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "bin": { "toolring-catalog-gen": "./bin/catalog-gen.js" },
+  "files": ["bin", "dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "pnpm run build",
+    "test": "pnpm run build && node --test test/cli.test.mjs"
+  },
+  "peerDependencies": { "typescript": ">=5.8 <6" },
+  "devDependencies": { "@types/node": "^22.15.0", "typescript": "^5.8.0" }
+}

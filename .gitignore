@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+coverage/
+.env
+dist-test/
+.npm-cache/
+*.mcpb
+.pnpm-store/
+modules/postgres/src/operation-metadata.generated.ts

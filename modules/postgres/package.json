@@ -1,0 +1,43 @@
+{
+  "name": "@sudohackin/toolring-postgres",
+  "version": "0.3.0",
+  "description": "Native TypeScript operations from Postgres MCP Pro for toolring",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./registry": "./registry.mjs"
+  },
+  "files": [
+    "dist",
+    "registry.mjs",
+    "profile.yaml",
+    "all-tools.yaml",
+    "guarded.yaml",
+    "ddl.yaml",
+    "schema-ddl.yaml",
+    "index.mjs"
+  ],
+  "dependencies": {
+    "@types/pg": "^8.23.1",
+    "libpg-query": "^18.3.0",
+    "pg": "^8.23.1",
+    "zod": "^3.25.0"
+  },
+  "scripts": {
+    "build": "toolring-catalog-gen && tsc -p tsconfig.json",
+    "prepack": "pnpm run build",
+    "test:integration": "pnpm run build && node --test test/stdio.mjs",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "devDependencies": {
+    "@sudohackin/toolring-catalog-gen": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^22.15.0",
+    "toolring-mcp": "workspace:*",
+    "typescript": "^5.8.0"
+  }
+}

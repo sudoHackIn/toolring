@@ -1,0 +1,25 @@
+modules:
+  jenkins: ./jenkins/jenkins.mjs
+
+bash-policy:
+  default: deny
+  rules:
+    - { command: printf, argv: ['%s', '{"name":"mobile/app"}'], action: allow }
+    - { command: jq, argv: [-r, .name], action: allow }
+    - { command: jq, argv: [-r, .fullName], action: allow }
+    - { command: jenkins_info, argv: [--job, mobile/app], action: allow }
+    - { command: jenkins_build, action: allow }
+
+tools:
+  - name: jenkins_info
+    description: Read job details from the local Jenkins fixture
+    call: jenkins.getJobInfo
+    params:
+      - { name: job, required: true, enum: [mobile/app] }
+  - name: jenkins_build
+    description: Preview a build using the local Jenkins fixture
+    call: jenkins.buildJob
+    params:
+      - { name: job, required: true, enum: [mobile/app] }
+      - { name: branch }
+      - { name: runTests, type: boolean }

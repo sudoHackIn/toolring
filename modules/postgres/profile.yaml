@@ -1,0 +1,13 @@
+connections:
+  postgres_read:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_URL
+
+tools:
+  - name: postgres_describe_table
+    description: Read visible PostgreSQL columns, data types, nullability, and defaults
+    call: postgres.describeTable
+    connection: postgres_read
+    params:
+      - { name: table, required: true }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }

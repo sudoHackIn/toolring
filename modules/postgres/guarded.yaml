@@ -1,0 +1,24 @@
+allow-unpublished-tools: true
+connections:
+  pg_read:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_URL
+  pg_update:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_UPDATE_URL
+    accessMode: unrestricted
+
+call-policy:
+  default: deny
+  rules:
+    - call: postgres.describeTable
+      connection: pg_read
+      action: allow
+      allowed-args: [table]
+      when: { table: orders }
+    - call: postgres.execute_update
+      connection: pg_update
+      action: confirm
+      allowed-args: [sql]
+
+tools: []

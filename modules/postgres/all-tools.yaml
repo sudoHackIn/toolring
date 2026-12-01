@@ -1,0 +1,71 @@
+connections:
+  pg_read:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_URL
+  pg_update:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_UPDATE_URL
+    accessMode: unrestricted
+
+tools:
+  - name: list_schemas
+    description: List schemas visible to the database role
+    call: postgres.list_schemas
+    connection: pg_read
+    params:
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: list_objects
+    description: List tables, views, sequences, or installed extensions
+    call: postgres.list_objects
+    connection: pg_read
+    params:
+      - { name: schema_name }
+      - { name: object_type, enum: [table, view, sequence, extension], default: table }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: get_object_details
+    description: Inspect a table, view, sequence, or extension
+    call: postgres.get_object_details
+    connection: pg_read
+    params:
+      - { name: schema_name }
+      - { name: object_name, required: true }
+      - { name: object_type, enum: [table, view, sequence, extension], default: table }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: execute_select
+    description: Run one or more SELECT statements in a read-only transaction
+    call: postgres.execute_select
+    connection: pg_read
+    params:
+      - { name: sql, type: "string[]", required: true }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: execute_update
+    description: Run one or more UPDATE statements in one transaction
+    call: postgres.execute_update
+    connection: pg_update
+    params:
+      - { name: sql, type: "string[]", required: true }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: explain_query
+    description: Estimate a query plan or execute a SELECT to measure it with ANALYZE
+    call: postgres.explain_query
+    connection: pg_read
+    params:
+      - { name: sql, required: true }
+      - { name: analyze, type: boolean }
+      - { name: hypothetical_indexes, description: 'JSON array of indexes, e.g. [{"table":"orders","columns":["customer_id"]}]' }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: get_top_queries
+    description: Rank statements for the current database by resource share or execution time
+    call: postgres.get_top_queries
+    connection: pg_read
+    params:
+      - { name: sort_by, enum: [resources, mean_time, total_time] }
+      - { name: limit, type: number }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }
+  - name: analyze_db_health
+    description: Inspect index, connection, vacuum, sequence, replication, buffer, or constraint health
+    call: postgres.analyze_db_health
+    connection: pg_read
+    params:
+      - { name: health_type, description: Comma-separated checks or all }
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }

@@ -1,0 +1,17 @@
+# Для каждой подкоманды kubectl обязательны и контекст, и namespace.
+bash-policy:
+  default: allow
+  rules:
+    - command: kubectl
+      when:
+        not:
+          allOf:
+            - { option: [--context], equals: staging }
+            - { option: [-n, --namespace], oneOf: [mobile, qa] }
+      action: deny
+
+    # При соблюдении условий выше смена образа дополнительно требует подтверждения.
+    - command: kubectl
+      when: { subcommand: set image }
+      action: confirm
+tools: []

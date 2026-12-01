@@ -1,0 +1,16 @@
+modules:
+  services: ./tools/demo-service.mjs
+
+connections:
+  demo_read:
+    module: services
+    url: https://status.company.example
+    tokenEnv: TOOLRING_DEMO_TOKEN
+
+tools:
+  - name: service_status
+    description: Read the status of a demo service using the configured connection
+    call: services.status
+    connection: demo_read
+    params:
+      - { name: service, enum: [api, worker], required: true }

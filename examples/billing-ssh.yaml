@@ -1,0 +1,40 @@
+# Project profile. Replace the SSH destination and unit names for your deployment.
+prefix: billing
+tools:
+  - name: restart_api
+    description: Restart the billing API user service.
+    command: ssh
+    args:
+      - -nT
+      - -oBatchMode=yes
+      - -oStrictHostKeyChecking=yes
+      - -oControlMaster=auto
+      - -oControlPersist=5m
+      - -oControlPath=~/.ssh/billing-%C
+      - billing@billing.example.invalid
+      - systemctl
+      - --user
+      - restart
+      - billing-api.service
+
+  - name: service_state
+    description: Read the active state of a billing user service.
+    command: ssh
+    args:
+      - -nT
+      - -oBatchMode=yes
+      - -oStrictHostKeyChecking=yes
+      - -oControlMaster=auto
+      - -oControlPersist=5m
+      - -oControlPath=~/.ssh/billing-%C
+      - billing@billing.example.invalid
+      - systemctl
+      - --user
+      - show
+      - --property=ActiveState
+      - --value
+    params:
+      - name: unit
+        enum: [billing-api.service, billing-worker.service]
+        required: true
+        positional: true

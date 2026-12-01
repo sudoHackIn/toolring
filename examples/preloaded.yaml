@@ -1,0 +1,6 @@
+tools:
+  - name: service_status
+    description: Read the status of a demo service
+    call: services.status
+    params:
+      - { name: service, enum: [api, worker], required: true }

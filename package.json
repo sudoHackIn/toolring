@@ -1,0 +1,65 @@
+{
+  "name": "toolring-mcp",
+  "version": "0.7.0",
+  "description": "Expose CLI commands and Node.js handlers as MCP tools and control their use in Bash pipelines with YAML policies.",
+  "type": "module",
+  "bin": {
+    "toolring": "bin/toolring.js"
+  },
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./module": "./dist/module-contract.js",
+    "./*": "./*"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "AGENT-INSTRUCTIONS.ru.md",
+    "RUN-BASH.ru.md",
+    "TOOL-STDOUT.md",
+    "docs/bash-policy.ru.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "pnpm run build:core && pnpm --filter \"./packages/*\" --filter \"./modules/*\" run build",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "node scripts/run-tests.mjs && pnpm --filter @sudohackin/toolring-catalog-gen test",
+    "prepack": "pnpm run build:core",
+    "build:core": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/default-tools.yaml', 'dist/default-tools.yaml')\""
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "cli",
+    "yaml",
+    "config",
+    "agent",
+    "claude",
+    "cursor",
+    "windsurf",
+    "wrapper",
+    "stdio",
+    "developer-tools"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "yaml": "^2.8.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0"
+  },
+  "packageManager": "pnpm@10.29.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sudoHackIn/toolring.git"
+  }
+}

@@ -1,0 +1,11 @@
+modules:
+  services: ./tools/sequence.mjs
+
+tools:
+  - name: refresh_status
+    description: Refresh and read the demo service status
+    params:
+      - { name: service, enum: [api, worker], required: true }
+    steps:
+      - call: services.refresh
+      - call: services.status

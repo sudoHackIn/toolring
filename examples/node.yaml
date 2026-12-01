@@ -1,0 +1,11 @@
+tools:
+  - name: status
+    description: Read the status of a demo service
+    handler: ./tools/status.mjs
+    params:
+      - name: service
+        required: true
+        enum: [api, worker]
+      - name: details
+        type: boolean
+        default: false

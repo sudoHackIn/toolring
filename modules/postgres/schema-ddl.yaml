@@ -1,0 +1,18 @@
+connections:
+  pg_ddl:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_DDL_URL
+    accessMode: schema-ddl
+    schema: app
+
+tools:
+  - name: execute_ddl
+    description: Run table migrations in the app schema in one transaction
+    call: postgres.execute_ddl
+    connection: pg_ddl
+    params:
+      - name: sql
+        type: "string[]"
+        required: true
+        description: One DDL statement per element, executed in order in one transaction
+      - { name: statementTimeoutMs, type: number, description: Positive timeout in milliseconds per SQL statement within the connection limit }

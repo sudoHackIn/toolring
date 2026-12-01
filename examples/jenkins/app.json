@@ -1,0 +1,10 @@
+{
+  "fullName": "mobile/app",
+  "property": [{
+    "parameterDefinitions": [
+      { "name": "branch", "type": "StringParameterDefinition", "defaultParameterValue": { "value": "main" } },
+      { "name": "target", "type": "ChoiceParameterDefinition", "choices": ["android", "ios"], "defaultParameterValue": { "value": "android" } },
+      { "name": "runTests", "type": "BooleanParameterDefinition", "defaultParameterValue": { "value": true } }
+    ]
+  }]
+}

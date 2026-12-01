@@ -1,0 +1,23 @@
+bash-policy:
+  default: deny
+  guards:
+    - command: kubectl
+      require: { option: [--context], equals: staging }
+    - command: kubectl
+      require: { option: [-n, --namespace], equals: mobile }
+  rules:
+    - command: kubectl
+      action: allow
+      match:
+        subcommand: set image
+        target: deployment/css-v2
+        assignments:
+          css-v2: { startsWith: "registry.example/team/css:" }
+    - command: kubectl
+      action: allow
+      match:
+        subcommand: get
+        target: { oneOf: [deployment/css-v2, "deployment css-v2"] }
+        flags:
+          - { names: [-o, --output], value: { startsWith: "jsonpath=" } }
+tools: []

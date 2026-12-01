@@ -1,0 +1,22 @@
+modules:
+  services: ./tools/status.mjs
+
+tools:
+  - name: service_status
+    description: Read the status of a demo service
+    call: services.status
+    params:
+      - { name: service, enum: [api, worker], required: true }
+      - { name: details, type: boolean, default: false }
+
+  - name: normalize_text
+    description: Trim and collapse whitespace in text
+    call: text.normalizeWhitespace
+    params:
+      - { name: text, required: true }
+
+  - name: format_json
+    description: Pretty-print a JSON string
+    call: json.format
+    params:
+      - { name: text, required: true }

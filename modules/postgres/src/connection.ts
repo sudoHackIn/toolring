@@ -1,12 +1,23 @@
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
+import pgConnectionString from "pg-connection-string";
 import { z } from "zod";
 import type { ConnectionContext, ConnectionDefinition } from "toolring-mcp/module";
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected an environment variable name");
 const timeoutMs = z.number().int().min(0).max(2_147_483_647);
 const schema = z.object({
-  urlEnv: envName,
+  url: z.string().regex(/^postgres(?:ql)?:\/\//, "Expected a PostgreSQL URI").optional(),
+  urlEnv: envName.optional(),
+  host: z.string().min(1).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  database: z.string().min(1).optional(),
+  username: z.string().min(1).optional(),
+  usernameEnv: envName.optional(),
+  password: z.string().min(1).optional(),
+  passwordEnv: envName.optional(),
+  params: z.record(z.string().min(1), z.union([z.string(), z.number(), z.boolean()])).optional(),
   schema: z.string().min(1).default("public"),
   accessMode: z.enum(["restricted", "unrestricted", "schema-dml", "schema-ddl"]).default("restricted"),
   poolMax: z.number().int().safe().positive().default(5),
@@ -14,21 +25,62 @@ const schema = z.object({
   statementTimeoutMs: timeoutMs.default(30000),
   sqlFiles: z.record(z.string().min(1), z.string().refine(isAbsolute, "Expected an absolute SQL file path")).optional(),
   sqlDirectory: z.string().refine(isAbsolute, "Expected an absolute SQL directory path").optional(),
-}).strict();
+}).strict().refine(settings => settings.url || settings.urlEnv || settings.host, {
+  message: "Expected url, urlEnv, or host",
+});
 
 export type Database = { pool: pg.Pool; settings: z.infer<typeof schema> };
 export type Context = ConnectionContext<Database>;
-export const connection = {
-  schema,
-  connect(settings) {
-    const connectionString = process.env[settings.urlEnv];
-    if (!connectionString || !/^postgres(?:ql)?:\/\//.test(connectionString)) {
+function fromEnv(name: string | undefined) {
+  if (!name) return undefined;
+  const value = process.env[name];
+  if (!value) throw new Error(`PostgreSQL environment variable ${name} is missing or empty.`);
+  return value;
+}
+
+function poolConfig(settings: Database["settings"]): pg.PoolConfig {
+  const connectionString = settings.url ?? fromEnv(settings.urlEnv);
+  if (connectionString) {
+    if (!/^postgres(?:ql)?:\/\//.test(connectionString)) {
       throw new Error("Expected a PostgreSQL URI in the configured environment variable.");
     }
-    const pool = new pg.Pool({
-      connectionString, max: settings.poolMax, connectionTimeoutMillis: settings.connectionTimeoutMs, allowExitOnIdle: true,
-    });
+    return { connectionString };
+  }
+
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(settings.params ?? {})) {
+    query.set(key, String(value));
+  }
+  return {
+    ...pgConnectionString.parseIntoClientConfig(`postgresql:///?${query}`),
+    host: settings.host,
+    port: settings.port,
+    database: settings.database,
+    user: settings.username ?? fromEnv(settings.usernameEnv),
+    password: settings.password ?? fromEnv(settings.passwordEnv),
+  };
+}
+
+const poolsByScope = new WeakMap<object, { config: pg.PoolConfig; pool: pg.Pool }[]>();
+
+export const connection = {
+  schema,
+  connect(settings, scope: object = {}) {
+    const config = {
+      ...poolConfig(settings),
+      max: settings.poolMax,
+      connectionTimeoutMillis: settings.connectionTimeoutMs,
+      allowExitOnIdle: true,
+    };
+    const pools = poolsByScope.get(scope) ?? [];
+    const existing = pools.find(entry => isDeepStrictEqual(entry.config, config));
+    if (existing) return { pool: existing.pool, settings };
+
+    // pg may change properties of its SSL options. Keep the comparison copy independent.
+    const pool = new pg.Pool(structuredClone(config));
     pool.on("error", () => console.error("PostgreSQL idle connection failed."));
+    pools.push({ config, pool });
+    poolsByScope.set(scope, pools);
     return { pool, settings };
   },
 } satisfies ConnectionDefinition<z.infer<typeof schema>, Database>;

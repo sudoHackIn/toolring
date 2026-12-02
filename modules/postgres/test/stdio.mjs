@@ -13,6 +13,32 @@ const cli = createRequire(import.meta.url).resolve("toolring-mcp/dist/index.js")
 const file = name => fileURLToPath(new URL("../" + name, import.meta.url));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 
+test("aliases share a pool within a profile and keep separate PostgreSQL settings", async () => {
+  const { prepareConnections } = await import("toolring-mcp/dist/connections.js");
+  const registry = new Map([["postgres", () => import("../dist/index.js")]]);
+  const base = { module: "postgres", host: "localhost", username: "writer", password: "fixture" };
+  const cfg = { tools: [], connections: {
+    reader: base,
+    writer: { ...base, schema: "app", accessMode: "schema-dml", statementTimeoutMs: 200 },
+    rotated: { ...base, password: "rotated" },
+    smaller: { ...base, poolMax: 1 },
+    otherDb: { ...base, database: "reports" },
+  } };
+  const aliases = await prepareConnections(cfg, { registry });
+  const get = name => aliases.get(name).getClient();
+  const [reader, writer] = await Promise.all([get("reader"), get("writer")]);
+  assert.equal(reader.pool, writer.pool);
+  assert.equal(reader.settings.accessMode, "restricted");
+  assert.equal(writer.settings.accessMode, "schema-dml");
+  assert.equal(writer.settings.schema, "app");
+  assert.equal(writer.settings.statementTimeoutMs, 200);
+  for (const name of ["rotated", "smaller", "otherDb"]) {
+    assert.notEqual((await get(name)).pool, writer.pool);
+  }
+  const reloaded = await prepareConnections(cfg, { registry });
+  assert.notEqual((await reloaded.get("reader").getClient()).pool, reader.pool);
+});
+
 test("both profiles run against a disposable PostgreSQL 16 with HypoPG and pg_stat_statements", async t => {
   const container = docker("run", "--rm", "-d", "-e", "POSTGRES_PASSWORD=fixture_admin",
     "-p", "127.0.0.1::5432", "-p", "127.0.0.1::16432", "postgres:16-bookworm", "-c", "shared_preload_libraries=pg_stat_statements");
@@ -37,6 +63,7 @@ test("both profiles run against a disposable PostgreSQL 16 with HypoPG and pg_st
   });
   const port = docker("port", container, "5432/tcp").split(":").at(-1);
   const env = {
+    TOOLRING_POSTGRES_READER_PASSWORD: "fixture_read",
     TOOLRING_POSTGRES_URL: `postgresql://fixture_reader:fixture_read@127.0.0.1:${port}/postgres`,
     TOOLRING_POSTGRES_UPDATE_URL: `postgresql://fixture_writer:fixture_write@127.0.0.1:${port}/postgres`,
     TOOLRING_POSTGRES_DDL_URL: `postgresql://fixture_ddl:fixture_ddl@127.0.0.1:${port}/postgres`,
@@ -81,17 +108,25 @@ test("both profiles run against a disposable PostgreSQL 16 with HypoPG and pg_st
       call: "postgres." + op, connection: "app_writer", args: { sql },
     } });
     assert.deepEqual((await call("app_dml", { sql: [
-      "INSERT INTO app.jobs VALUES (1)", "UPDATE app.jobs SET id=2",
-      "MERGE INTO app.jobs t USING (SELECT 2 AS id) s ON t.id=s.id WHEN MATCHED THEN UPDATE SET id=3",
-      "DELETE FROM app.jobs WHERE id=3 RETURNING id",
+      "INSERT INTO jobs VALUES (1)", "UPDATE app.jobs SET id=2",
+      "MERGE INTO jobs t USING (SELECT 2 AS id) s ON t.id=s.id WHEN MATCHED THEN UPDATE SET id=3",
+      "DELETE FROM jobs WHERE id=3 RETURNING id",
     ] })).results.at(-1), [{ id: 3 }]);
-    for (const sql of ["UPDATE jobs SET id=4", "DELETE FROM public.orders",
+    assert.ok(!(await direct("execute_update", ["UPDATE jobs SET id=4"])).isError);
+    for (const sql of ["UPDATE postgres.app.jobs SET id=4", "DELETE FROM public.orders",
       "WITH changed AS (DELETE FROM public.orders RETURNING id) INSERT INTO app.jobs SELECT id FROM changed",
       "CREATE TABLE app.other(id integer)"]) {
       assert.ok((await direct("execute_sql", ["INSERT INTO app.jobs VALUES (99)", sql])).isError);
     }
-    assert.ok((await direct("execute_update", ["UPDATE public.orders SET bucket=0"])).isError);
-    assert.ok((await direct("execute_ddl", ["CREATE TABLE app.other(id integer)"])).isError);
+    // The writer has UPDATE on this column. Both entry points must reject the explicit schema.
+    for (const op of ["execute_update", "execute_sql"]) {
+      const denied = await direct(op, ["UPDATE public.orders SET bucket=0 WHERE false"]);
+      assert.ok(denied.isError, op);
+      assert.match(denied.content[0].text, /DML targets must be unqualified or qualified with the configured schema/);
+    }
+    const deniedDdl = await direct("execute_ddl", ["CREATE TABLE app.other(id integer)"]);
+    assert.ok(deniedDdl.isError);
+    assert.match(deniedDdl.content[0].text, /Call policy denied postgres\.execute_ddl/);
     assert.deepEqual((await call("app_dml", { sql: ["DELETE FROM app.jobs RETURNING id"] })).results, [[]]);
     const pipe = await client.callTool({ name: "run_bash", arguments: {
       script: `app_dml --sql '["INSERT INTO app.jobs VALUES (1) RETURNING id"]'`,
@@ -211,7 +246,7 @@ logfile = /tmp/fixture-pgbouncer.log
     ] });
     assert.equal(result.results.length, 6);
   });
-  const scopedSettings = { module: "postgres", urlEnv: "TOOLRING_POSTGRES_DDL_URL", accessMode: "schema-ddl", schema: "app" };
+  const scopedSettings = { module: "postgres", url: env.TOOLRING_POSTGRES_DDL_URL, urlEnv: "UNUSED_URL", accessMode: "schema-ddl", schema: "app" };
   await writeFile(profile, JSON.stringify({ connections: { scoped: scopedSettings }, tools: [], "allow-unpublished-tools": true }));
   await writeFile(queryFile, "CREATE TABLE fixture.unwanted (id integer)");
   await checkProfile(profile, async client => {
@@ -223,6 +258,7 @@ logfile = /tmp/fixture-pgbouncer.log
     ]) {
       const result = await client.callTool({ name: "toolring_call", arguments: { call: "postgres." + op, connection: "scoped", args } });
       assert.ok(result.isError, op);
+      if (op === "execute_ddl") assert.match(result.content[0].text, /in the configured schema/);
     }
   }, dir);
   await checkProfile(file("ddl.yaml"), async (client, call) => {
@@ -287,14 +323,16 @@ logfile = /tmp/fixture-pgbouncer.log
     assert.deepEqual(await call("reports", args), { results: [[{ timeout: "1250ms" }]] });
     assert.deepEqual(await call("normal", args), { results: [[{ timeout: "30s" }]] });
   }, dir, { TOOLRING_POSTGRES_URL: `postgresql://fixture_reader@127.0.0.1:${proxyPort}/postgres` });
-  await writeFile(queryFile, "SELECT bucket FROM orders WHERE id = 1;");
+  await writeFile(queryFile, "SELECT bucket, current_setting('application_name') AS app FROM orders WHERE id = 1;");
   await writeFile(profile, JSON.stringify({
-    connections: { reports: { module: "postgres", urlEnv: "TOOLRING_POSTGRES_URL", sqlFiles: { report: queryFile } } },
+    connections: { reports: { module: "postgres", host: "127.0.0.1", port: Number(port), database: "postgres",
+      username: "fixture_reader", passwordEnv: "TOOLRING_POSTGRES_READER_PASSWORD",
+      params: { application_name: "toolring" }, sqlFiles: { report: queryFile } } },
     tools: [{ name: "run_report", description: "Run a saved report", call: "postgres.execute_sql_file",
       connection: "reports", params: [{ name: "file", required: true }] }],
   }));
   await checkProfile(profile, async (client, call) => {
-    assert.deepEqual(await call("run_report", { file: "report" }), [{ bucket: 41 }]);
+    assert.deepEqual(await call("run_report", { file: "report" }), [{ bucket: 41, app: "toolring" }]);
     for (const file of ["report.sql", queryFile, "../report.sql", "constructor"]) {
       assert.ok((await client.callTool({ name: "run_report", arguments: { file } })).isError);
     }

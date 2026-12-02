@@ -53,7 +53,7 @@ node bin/toolring.js validate examples/scoped-writes.yaml --registry modules/pos
 | Вход | Где проверяется запись |
 | --- | --- |
 | Прямой `kubectl` внутри `run_bash` | Правило фиксирует контекст `staging`, namespace `mobile`, ConfigMap `app-settings` и форму `patch --type=json`. Для этой ConfigMap разрешены пути `/data/logLevel` и `/data/banner`. Отдельное правило разрешает менять только `/metadata/labels/reviewed` у pod’ов `worker-1` и `worker-2`. Остальные команды и формы вызова получают `default: deny`. |
-| PostgreSQL через наш MCP | Соединение `app_writer` с `accessMode: schema-dml` разбирает каждый SQL-оператор. Прямой целью INSERT, UPDATE, DELETE и MERGE может быть только явно указанная таблица схемы `app`. Даже при вызове `toolring_call` агент использует ту же проверку. |
+| PostgreSQL через наш MCP | Соединение `app_writer` с `accessMode: schema-dml` разбирает каждый SQL-оператор. Для INSERT, UPDATE, DELETE и MERGE PostgreSQL ищет целевую таблицу без префикса по `search_path`. Если схема указана явно, она должна совпадать с `app`. Даже при вызове `toolring_call` агент использует ту же проверку. |
 | Jenkins через опубликованные тулы или `toolring_call` | `call-policy.scope: all` разрешает `getJobInfo` и `buildJob` только с `job: mobile/app` и только с ключом `job`. Пример использует локальную реализацию Jenkins. Для рабочего Jenkins подставь собственный модуль и выдай сервисной учётной записи права на эту job. |
 
 Пример значения поля `script` для `run_bash`:

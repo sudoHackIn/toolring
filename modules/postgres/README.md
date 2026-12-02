@@ -39,11 +39,12 @@ It binds SELECT to the read role and UPDATE to a second URI in
 `TOOLRING_POSTGRES_UPDATE_URL`. Give the update role the required table or
 column grants. For a read-only profile, omit the update tool and its connection.
 Copy the entries you want into your profile. Each connection validates its
-settings offline. Each named connection has its own Node.js pool per MCP server
-process. The pool opens connections on demand, up to 5 at a time by default. Tools bound
-to the same connection share this limit. For example, the full profile can open
-up to 10 connections across its two pools by default. When the URI points to PgBouncer,
-these are client connections to PgBouncer.
+settings offline. Aliases in one loaded profile share a Node.js pool when they use the
+same resolved URI or the same field-based driver options and have equal
+`poolMax` and `connectionTimeoutMs`. Each alias keeps its own schema, access
+mode, statement timeout and SQL file settings. The pool opens connections on
+demand, up to `poolMax` across all its aliases (5 by default). When connecting
+through PgBouncer, this limit counts client connections to PgBouncer.
 
 The [guarded profile](guarded.yaml) enables direct module calls with a deny-by-default
 `call-policy`. It allows describing the `orders` table on `pg_read` and asks
@@ -66,9 +67,32 @@ connections:
     statementTimeoutMs: 60000
 ```
 
+You can also configure the connection field by field. Use the cluster’s writer
+endpoint as `host` when writes should follow the current primary. The JavaScript
+`pg` driver used here takes a single host per pool and has no built-in
+multi-host primary selection. [node-postgres client configuration](https://node-postgres.com/apis/client)
+
+```yaml
+connections:
+  reports:
+    module: postgres
+    host: db.internal
+    port: 5432
+    database: reports
+    usernameEnv: REPORTS_DB_USER
+    passwordEnv: REPORTS_DB_PASSWORD
+    params:
+      application_name: toolring
+      sslmode: verify-full
+```
+
 | Connection setting | Meaning |
 |---|---|
-| `urlEnv` | Required name of the environment variable holding the database URI |
+| `url` | Full PostgreSQL URI. Takes precedence over all other address and credential settings. |
+| `urlEnv` | Environment variable holding the full URI. Used when `url` is omitted, ahead of individual fields. |
+| `host`, `port`, `database` | With individual fields, supply a host name, IP address or socket directory. Omitted port and database use the driver defaults. |
+| `username`, `usernameEnv`, `password`, `passwordEnv` | Each literal value takes precedence over its environment variable. A referenced variable must be set and nonempty. |
+| `params` | Extra URI query parameters for field-based connections, such as `application_name` and `sslmode`. Supply raw string, number or boolean values. |
 | `poolMax` | Maximum simultaneous clients in this connection's pool. Positive integer, defaults to 5. |
 | `connectionTimeoutMs` | Maximum wait for a pool connection in milliseconds. Defaults to 5000. Zero disables this timer. |
 | `statementTimeoutMs` | PostgreSQL timeout per SQL statement in milliseconds, including each statement in a script. Defaults to 30000. Zero disables this timer. |
@@ -79,9 +103,9 @@ connections:
 
 ## Schema-scoped DML
 
-Set `accessMode: schema-dml` together with `schema: app` on a dedicated writer connection. Use `execute_sql` for INSERT, UPDATE, DELETE or MERGE and `execute_update` for UPDATE alone. The target must include its schema, for example `UPDATE app.orders SET status = 'ready' WHERE id = 42`. The module parses every statement before opening the transaction. An unqualified target, another target schema, a modifying CTE or DDL fails the batch. The same DML checks apply to SQL files if explicitly exposed. Read-only operations keep their ordinary database permissions.
+Set `accessMode: schema-dml` together with `schema: app` on a dedicated writer connection. Use `execute_sql` for INSERT, UPDATE, DELETE or MERGE and `execute_update` for UPDATE alone. Both `UPDATE orders` and `UPDATE app.orders` are accepted. PostgreSQL resolves unqualified targets using the transaction’s search path (`pg_catalog, app`), including its usual precedence for temporary tables. The module parses every statement before opening the transaction. A database-qualified target, a different explicit target schema, a modifying CTE or DDL fails the batch. The same DML checks apply to SQL files if explicitly exposed. Read-only operations keep their ordinary database permissions.
 
-Use a dedicated non-owner database role with DML grants only on the intended tables. Review inherited privileges and indirect changes from routines, views, partitions, triggers and foreign-key actions. The parser checks explicit target names. PostgreSQL determines the effects of database-owned code and constraints. The `schema` setting alone in other access modes only sets the search path. [PostgreSQL privileges](https://www.postgresql.org/docs/current/ddl-priv.html)
+Use a dedicated non-owner database role with DML grants only on the intended tables. Review inherited privileges and indirect changes from routines, views, partitions, triggers and foreign-key actions. The parser checks explicit target names. PostgreSQL determines the effects of database-owned code and constraints. [PostgreSQL privileges](https://www.postgresql.org/docs/current/ddl-priv.html)
 
 ## Schema-scoped DDL
 
@@ -96,6 +120,69 @@ This mode accepts ordinary CREATE TABLE with common built-in column types, liter
 The module validates the syntax of the whole batch before starting it. Before altering an existing table it locks that table and checks the catalogs in the same transaction. Partitioned tables, inheritance relationships and outgoing foreign keys to other schemas are excluded. Failure of any statement rolls back the batch. Schema transfers, CASCADE, arbitrary expressions and other DDL forms (including view and sequence DDL) are rejected in this mode. General SQL and SQL-file calls use read-only transactions on this connection. The `schema-dml` mode retains its DDL prohibition.
 
 These checks constrain the commands submitted through the module. Database-owned event triggers and other installed code still run under PostgreSQL's security model. Review those effects and use credentials scoped to the intended schema.
+
+## One account for SELECT, UPDATE and confirmed DDL
+
+For interactive Qwen Code, allow SELECT and UPDATE through `toolring_call` on
+a `schema-dml` connection. Publish a named DDL tool on a `schema-ddl` connection.
+Both aliases below use the same PostgreSQL account and share a pool. Set
+`APP_DATABASE_URL` in the MCP server environment.
+
+```yaml
+allow-unpublished-tools: true
+connections:
+  app_data:
+    module: postgres
+    urlEnv: APP_DATABASE_URL
+    schema: app
+    accessMode: schema-dml
+  app_migrations:
+    module: postgres
+    urlEnv: APP_DATABASE_URL
+    schema: app
+    accessMode: schema-ddl
+
+call-policy:
+  scope: toolring_call
+  default: deny
+  rules:
+    - { call: postgres.execute_select, connection: app_data, allowed-args: [sql], action: allow }
+    - { call: postgres.execute_update, connection: app_data, allowed-args: [sql], action: allow }
+
+tools:
+  - name: app_ddl
+    description: Run a batch of table migrations in app
+    call: postgres.execute_ddl
+    connection: app_migrations
+    params: [{ name: sql, type: 'string[]', required: true }]
+```
+
+This profile exposes DDL only through `app_ddl`. PostgreSQL resolves short
+names using the transaction’s search path. To restrict reads to application
+data in `app`, limit the account’s effective SELECT privileges, including
+grants from PUBLIC and inherited roles. For migrations the same account needs
+CREATE on the schema to create tables and ownership rights on tables it alters.
+
+If the MCP server is registered as `toolring`, merge the following rules into
+Qwen Code’s `settings.json` and use its normal interactive approval mode.
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__toolring__toolring_call"],
+    "ask": ["mcp__toolring__app_ddl"]
+  }
+}
+```
+
+Qwen prompts once per DDL tool call, which can contain multiple statements in
+one transaction. An explicit `ask` takes precedence over session allowances.
+This confirmation belongs to the Qwen client. To require approval in Toolring
+itself on a client that supports MCP form elicitation, use `call-policy` with
+`scope: all` and `action: confirm` for `postgres.execute_ddl` on
+`app_migrations`, with allow rules for SELECT and UPDATE on `app_data`. Toolring
+declines a confirmation-required call when the client lacks that capability.
+[Qwen Code permissions](https://github.com/QwenLM/qwen-code/blob/v0.14.1/docs/users/configuration/settings.md#permissions)
 
 ## Operations
 

@@ -22,6 +22,7 @@ export async function prepareConnections(
   const registry = opts.registry ?? builtinModules;
   const modules = new Map<string, Record<string, unknown>>();
   const prepared = new Map<string, PreparedConnection>();
+  const scope = Object.freeze({});
 
   for (const [name, { module, ...settings }] of Object.entries(cfg.connections ?? {})) {
     try {
@@ -49,7 +50,7 @@ export async function prepareConnections(
         module,
         exports,
         getClient() {
-          client ??= Promise.resolve().then(() => connect(result.data)).catch(error => {
+          client ??= Promise.resolve().then(() => connect(result.data, scope)).catch(error => {
             client = undefined;
             throw new Error(`Connection "${name}" failed to initialize.`, { cause: error });
           });

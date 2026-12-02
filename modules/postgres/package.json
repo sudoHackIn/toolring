@@ -25,6 +25,7 @@
     "@types/pg": "^8.23.1",
     "libpg-query": "^18.3.0",
     "pg": "^8.23.1",
+    "pg-connection-string": "^2.14.1",
     "zod": "^3.25.0"
   },
   "scripts": {
@@ -34,8 +35,8 @@
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "devDependencies": {
-    "@sudohackin/toolring-catalog-gen": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@sudohackin/toolring-catalog-gen": "workspace:*",
     "@types/node": "^22.15.0",
     "toolring-mcp": "workspace:*",
     "typescript": "^5.8.0"

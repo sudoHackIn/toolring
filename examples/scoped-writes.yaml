@@ -48,7 +48,7 @@ bash-policy:
 
 tools:
   - name: app_dml
-    description: Run DML against explicitly qualified targets in the app schema
+    description: Run DML using unqualified or app-qualified target tables
     call: postgres.execute_sql
     connection: app_writer
     params: [{ name: sql, type: 'string[]', required: true }]

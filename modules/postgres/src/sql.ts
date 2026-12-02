@@ -61,8 +61,9 @@ function checkStatement(root: Node, mode: StatementMode, writeSchema?: string) {
   if (mode === "dml" || (mode === "update" && writeSchema !== undefined)) {
     const dml = dmlTarget(root);
     if (!dml) throw new Error("Expected INSERT, UPDATE, DELETE or MERGE on the schema-dml connection.");
-    if (!writeSchema || dml.relation?.schemaname !== writeSchema || dml.relation.catalogname) {
-      throw new Error("DML requires an explicitly qualified target in the configured schema.");
+    const target = dml.relation;
+    if (!writeSchema || !target || target.catalogname || (target.schemaname !== undefined && target.schemaname !== writeSchema)) {
+      throw new Error("DML targets must be unqualified or qualified with the configured schema.");
     }
     body = dml;
   }

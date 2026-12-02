@@ -13,7 +13,8 @@ export interface ConnectionSettingsIssue {
 /** Export this definition as `connection` from a module with connection settings. */
 export interface ConnectionDefinition<Settings, Client> {
   schema: ConnectionSettingsSchema<Settings>;
-  connect(settings: Settings): Client | Promise<Client>;
+  /** Aliases prepared together receive the same scope for sharing module resources. */
+  connect(settings: Settings, scope?: object): Client | Promise<Client>;
 }
 
 export interface ToolProgress {

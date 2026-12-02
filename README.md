@@ -49,7 +49,7 @@ Change the executable to `toolring` and update explicit management tool names fr
 
 ## Install
 
-Until the first Toolring npm release, build from the repository and link the CLI locally:
+To build from source and link the CLI locally:
 
 ```bash
 git clone https://github.com/sudoHackIn/toolring.git
@@ -60,7 +60,7 @@ npm link
 toolring --version
 ```
 
-After publication, install the package from npm:
+To run or install the published package from npm:
 
 ```bash
 # Use directly (recommended)

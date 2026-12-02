@@ -921,10 +921,10 @@ node scripts/e2e.mjs   # full MCP protocol test over stdio
 CI runs the unit suite on a 3-OS × 4-Node matrix and the E2E protocol test
 on all three OSes.
 
-### Publishing the CLI
+### Publishing the CLI and PostgreSQL module
 
-Run **Actions → Release → Run workflow** on `main` to build and test the CLI.
-Download the `npm-package` artifact and unzip it to get the tested tarball.
+Run **Actions → Release → Run workflow** on `main` to build and test both packages.
+Download the `npm-packages` artifact for the two tested tarballs.
 
 For a change to any workspace package, run `pnpm changeset`, choose the
 release type and commit the generated Markdown file with the change.
@@ -933,10 +933,11 @@ generator, and PostgreSQL module share one version; the command also updates
 the MCP bundle manifest and writes each package's changelog.
 
 Commit the version changes on `main` and push the matching tag (for example,
-`git tag v0.9.0 && git push origin v0.9.0`). The tag workflow publishes
-only the root `toolring-mcp` package.
-The workflow publishes the tested tarball to npm using OIDC and attaches it to
-a GitHub Release. Stable versions receive the `latest` dist-tag and prereleases
+`git tag v0.9.1 && git push origin v0.9.1`). The tag workflow publishes
+`toolring-mcp` and `@sudohackin/toolring-postgres` to npm using OIDC and
+attaches both tested tarballs to the GitHub Release. Configure the npm trusted
+publisher for each package with repository `sudoHackIn/toolring` and workflow
+`release.yml`. If one publish job fails, rerun failed jobs to retry that package. Stable versions receive the `latest` dist-tag and prereleases
 receive `next`.
 
 ## License

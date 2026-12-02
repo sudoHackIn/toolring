@@ -9,26 +9,16 @@ and the [MIT notices](LICENSE) document the source.
 
 ## Install and connect
 
-From the workspace root, install dependencies and build the CLI and operation
-packages. Then pack the PostgreSQL module on its own.
-
-```sh
-pnpm install --frozen-lockfile
-pnpm build
-pnpm --filter @sudohackin/toolring-postgres pack
-```
-
-Install the tarball in the operator's project alongside a toolring build with
-registry and connection support (commit `b6b2cec` or later). Set
+Install the CLI and PostgreSQL module at the same release version. Set
 `TOOLRING_POSTGRES_URL` in the MCP server environment to a PostgreSQL URI
 for the role that should perform the operations.
 
 ```sh
-npm install /path/to/sudohackin-toolring-postgres-0.3.0.tgz
+npm install toolring-mcp @sudohackin/toolring-postgres
 module_dir=./node_modules/@sudohackin/toolring-postgres
 cp "$module_dir/profile.yaml" postgres.yaml
-toolring validate postgres.yaml --registry "$module_dir/registry.mjs"
-toolring serve postgres.yaml --registry "$module_dir/registry.mjs"
+npx toolring validate postgres.yaml --registry "$module_dir/registry.mjs"
+npx toolring serve postgres.yaml --registry "$module_dir/registry.mjs"
 ```
 
 The [minimal profile](profile.yaml) publishes `postgres_describe_table` with a

@@ -1,5 +1,11 @@
 # toolring-mcp
 
+## 0.9.1
+
+### Patch Changes
+
+- Publish the PostgreSQL module alongside the CLI and verify both installed packages before release.
+
 ## 0.9.0
 
 ### Minor Changes

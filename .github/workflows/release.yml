@@ -25,6 +25,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           version=$(node -p "require('./package.json').version")
+          test "$(node -p "require('./modules/postgres/package.json').version")" = "$version"
           if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Release tag must be v$version"
             exit 1
@@ -35,22 +36,35 @@ jobs:
       - run: pnpm test
       - run: node scripts/e2e.mjs
 
-      - name: Pack and test the installed CLI
+      - run: pnpm --filter @sudohackin/toolring-postgres test:integration
+
+      - name: Pack and test the installed CLI and PostgreSQL module
         run: |
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/smoke" "$RUNNER_TEMP"/toolring-mcp-*.tgz
+          packages="$RUNNER_TEMP/packages"
+          mkdir "$packages"
+          npm pack --ignore-scripts --pack-destination "$packages"
+          pnpm --filter @sudohackin/toolring-postgres pack --pack-destination "$packages"
+          npm install --prefix "$RUNNER_TEMP/smoke" "$packages"/toolring-mcp-*.tgz "$packages"/sudohackin-toolring-postgres-*.tgz
+          installed="$RUNNER_TEMP/smoke/node_modules"
+          cli="$installed/.bin/toolring"
           version=$(node -p "require('./package.json').version")
-          test "$("$RUNNER_TEMP/smoke/node_modules/.bin/toolring" --version)" = "$version"
-          "$RUNNER_TEMP/smoke/node_modules/.bin/toolring" validate examples/pipeline.yaml
+          test "$("$cli" --version)" = "$version"
+          "$cli" validate examples/pipeline.yaml
+          pg="$installed/@sudohackin/toolring-postgres"
+          "$cli" validate "$pg/profile.yaml" --registry "$pg/registry.mjs"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: npm-package
-          path: ${{ runner.temp }}/toolring-mcp-*.tgz
+          name: npm-packages
+          path: ${{ runner.temp }}/packages/*.tgz
           if-no-files-found: error
 
   publish:
     needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        tarball: [toolring-mcp, sudohackin-toolring-postgres]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -59,7 +73,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: npm-package
+          name: npm-packages
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -67,7 +81,16 @@ jobs:
         run: |
           dist_tag=latest
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then dist_tag=next; fi
-          npm publish ./toolring-mcp-*.tgz --ignore-scripts --access public --provenance --tag "$dist_tag"
+          tarball="./${{ matrix.tarball }}-${GITHUB_REF_NAME#v}.tgz"
+          manifest=$(tar -xOzf "$tarball" package/package.json)
+          spec=$(node -p 'const p = JSON.parse(process.argv[1]); p.name + "@" + p.version' "$manifest")
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          # A retry may follow a successful publish or a manual first publish of this artifact.
+          if [[ "$(npm view "$spec" dist.integrity)" == "$integrity" ]]; then
+            echo "$spec is already published with the tested tarball."
+            exit 0
+          fi
+          npm publish "$tarball" --ignore-scripts --access public --provenance --tag "$dist_tag"
 
   github-release:
     needs: publish
@@ -77,10 +100,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: npm-package
+          name: npm-packages
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: toolring-mcp-*.tgz
+          files: |
+            toolring-mcp-*.tgz
+            sudohackin-toolring-postgres-*.tgz
           fail_on_unmatched_files: true

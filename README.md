@@ -933,7 +933,7 @@ generator, and PostgreSQL module share one version; the command also updates
 the MCP bundle manifest and writes each package's changelog.
 
 Commit the version changes on `main` and push the matching tag (for example,
-`git tag v0.8.1 && git push origin v0.8.1`). The tag workflow publishes
+`git tag v0.9.0 && git push origin v0.9.0`). The tag workflow publishes
 only the root `toolring-mcp` package.
 The workflow publishes the tested tarball to npm using OIDC and attaches it to
 a GitHub Release. Stable versions receive the `latest` dist-tag and prereleases

@@ -1,4 +1,5 @@
 allow-unpublished-tools: true
+enabled-modules: [postgres]
 connections:
   pg_read:
     module: postgres

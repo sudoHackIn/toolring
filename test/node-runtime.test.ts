@@ -190,6 +190,96 @@ test("Module, handler, and command tools work together over MCP stdio", { timeou
   assert.deepEqual(JSON.parse(textOf(discovered)), { service: "api", details: true, state: "ready" });
 });
 
+test("YAML loads file and npm modules from the profile project without a registry", async t => {
+  const root = mkdtempSync(path.join(tmpdir(), "toolring-yaml-modules-"));
+  const project = path.join(root, "project");
+  const cwd = path.join(project, "nested");
+  const pkg = path.join(project, "node_modules", "@demo", "services");
+  const other = path.join(cwd, "node_modules", "@demo", "services");
+  const client = new Client({ name: "yaml-modules-test", version: "1" });
+  t.after(async () => {
+    await client.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(pkg, { recursive: true });
+  mkdirSync(other, { recursive: true });
+  mkdirSync(path.join(project, ".git"));
+  writeFileSync(path.join(other, "package.json"), '{"exports":"./wrong.mjs"}');
+  writeFileSync(path.join(pkg, "package.json"), '{"exports":{".":{"import":"./service.mjs","require":"./wrong.cjs"}}}');
+  writeFileSync(path.join(pkg, "service.mjs"), `
+    export const connection = {
+      schema: { safeParse: settings => ({ success: true, data: settings }) },
+      connect: ({ label }) => label,
+    };
+    export function status(_, { connection }) { return connection; }
+  `);
+  const file = path.join(project, "status #1.cjs");
+  writeFileSync(file, 'exports.status = () => "local file";');
+  writeFileSync(path.join(project, "toolring.yaml"), JSON.stringify({
+    modules: { services: "@demo/services", relative: "./status #1.cjs", absolute: file, disabled: "missing-package" },
+    "enabled-modules": ["services", "relative", "absolute"],
+    connections: { live: { module: "services", label: "project package" } },
+    "allow-unpublished-tools": true, "bash-policy": { default: "allow" },
+    tools: [{ name: "status", description: "Published status", call: "services.status", connection: "live" }],
+  }));
+  const env = { ...process.env, TOOLRING_CONFIG: "", CONFIG2MCP_CONFIG: "" };
+  for (const [expected, ...args] of [
+    ["valid", "validate"], ["services.status", "inspect"], ["project package", "call", "status"],
+    ["project package", "call", "services.status", "--connection", "live"],
+    ["local file", "call", "relative.status"], ["local file", "call", "absolute.status"],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(expected), result.stdout);
+  }
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [cli, "serve"], cwd, env: { TOOLRING_CONFIG: "", CONFIG2MCP_CONFIG: "" },
+  }));
+  const catalog = await client.callTool({ name: "toolring_catalog", arguments: { module: "services" } });
+  assert.match(textOf(catalog), /services\.status/);
+  const stage = await client.callTool({ name: "run_bash", arguments: { script: "services.status --connection live" } });
+  assert.equal(textOf(stage), "project package");
+});
+
+test("YAML package lookup prefers the project and falls back to npm's configured global root", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "toolring global modules "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "project");
+  const prefix = path.join(dir, "npm-prefix");
+  const root = process.platform === "win32" ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules");
+  const name = "@fixture/global-tool";
+  const localPackage = path.join(project, "node_modules", name);
+  const globalPackage = path.join(root, name);
+  mkdirSync(project);
+  mkdirSync(globalPackage, { recursive: true });
+  writeFileSync(path.join(globalPackage, "package.json"), '{"exports":{".":{"import":"./entry.mjs"}}}');
+  writeFileSync(path.join(globalPackage, "entry.mjs"), 'export const origin = () => "global";');
+  const config = path.join(project, "toolring.yaml");
+  writeFileSync(config, JSON.stringify({ modules: { demo: name }, "allow-unpublished-tools": true, tools: [] }));
+  function call() {
+    return spawnSync(process.execPath, [cli, "-f", config, "call", "demo.origin"], {
+      cwd: dir, env: { ...process.env, npm_config_prefix: prefix }, encoding: "utf8",
+    });
+  }
+  const global = call();
+  assert.equal(global.status, 0, global.stderr);
+  assert.equal(global.stdout.trim(), "global");
+
+  mkdirSync(localPackage, { recursive: true });
+  writeFileSync(path.join(localPackage, "package.json"), '{"exports":"./local.mjs"}');
+  const brokenEntry = call();
+  assert.equal(brokenEntry.status, 1);
+  assert.match(brokenEntry.stderr, /local\.mjs/);
+  writeFileSync(path.join(localPackage, "local.mjs"), 'import "missing-toolring-dependency";');
+  const brokenImport = call();
+  assert.equal(brokenImport.status, 1);
+  assert.match(brokenImport.stderr, /missing-toolring-dependency/);
+  writeFileSync(path.join(localPackage, "local.mjs"), 'export const origin = () => "local";');
+  const local = call();
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.stdout.trim(), "local");
+});
+
 test("preloads a separately installed npm registry for profiles without modules", { timeout: 20_000 }, async t => {
   const cwd = mkdtempSync(path.join(tmpdir(), "toolring-registry-"));
   const registryDir = path.join(cwd, "install", "node_modules", "@company", "mcp-modules");

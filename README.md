@@ -123,6 +123,26 @@ npx @sudohackin/toolring-mcp inspect ./echo.yaml
 npx @sudohackin/toolring-mcp validate ./echo.yaml
 ```
 
+### Select a project policy
+
+Save a profile as `toolring.yaml` to use it with `validate`, `inspect`, `call`,
+`serve`, or a bare `toolring` launch. Toolring starts in the current directory
+and uses the first `toolring.yaml` it finds on the way up to the Git worktree
+root, inclusive. A nested profile replaces the parent profile in its subtree.
+Outside a Git worktree, discovery checks only the current directory.
+
+```bash
+toolring validate
+toolring call status service=api
+toolring -f ./my-folder/policy.yaml validate
+toolring -f ./my-folder/policy.yaml call status service=api
+```
+
+An explicit file (`-f <file>` or the existing positional path) takes precedence
+over `TOOLRING_CONFIG`, then `CONFIG2MCP_CONFIG`, then discovery. A bare server
+launch also checks the legacy filenames in the current directory before using
+the bundled profile. An unreadable or invalid selected file reports an error.
+
 ### Reload tools while the server is running
 
 After saving the YAML, call the built-in MCP tool `toolring_reload` with
@@ -163,6 +183,13 @@ node bin/toolring.js call examples/node.yaml status '{"service":"api","details":
 It writes the result to stdout and diagnostics to stderr. A failed call exits
 with a nonzero status. Use `--dry-run` to preview the call or `--registry <path>`
 to load the same module registry used by `serve`.
+
+When a Node.js handler returns an async iterable, `call` writes each chunk as
+it arrives. For example, `toolring call jenkins_logs_tail | head -n 1` can
+print the first line while the handler is still running. Strings are encoded
+as UTF-8, byte arrays pass through unchanged, and the handler supplies its own
+line endings. A slow reader throttles the producer. If a write detects a closed
+pipe, Toolring aborts the handler's signal and ends the call successfully.
 
 ### One-prompt install (let your AI set it up)
 
@@ -285,12 +312,15 @@ For an end-to-end package example, see [Author an internal npm module](#author-a
 For an installable TypeScript module with seven Postgres MCP Pro operations, see the
 [PostgreSQL module](modules/postgres/README.md).
 
-Declare a local `.mjs` module once under `modules`, then select a named export
-with `call: alias.function`. Built-in modules are available directly by name.
+Declare each custom alias under `modules`, then select a named export with
+`call: alias.function`. The source can be a relative file, an absolute file, or
+an installed npm package. Built-in modules are available directly by name.
 
 ```yaml
 modules:
   services: ./tools/status.mjs
+  reports: /opt/company/tools/reports.js
+  postgres: "@sudohackin/toolring-postgres"
 
 tools:
   - name: service_status
@@ -314,7 +344,16 @@ the handler execution behavior described above. Each `tools` entry supplies
 its own MCP name, description, and params. The server publishes the functions
 selected by those entries.
 
-Local module paths resolve from the YAML file's directory. For unbound tools,
+Relative paths resolve from the YAML file's directory. Use `./` for a file
+in that directory. File sources support `.mjs`, `.js`, and `.cjs`. For a package,
+install it in the profile project (for example, `pnpm add @sudohackin/toolring-postgres`)
+or globally with `npm install -g @sudohackin/toolring-postgres`. Toolring looks
+from the YAML directory first, then in the active npm installation's `npm root -g`.
+Both locations use the package's ESM import entry point. If the project copy
+exists but fails to load, Toolring reports its error.
+The same aliases work in the CLI, MCP, and Bash pipelines.
+
+For unbound tools,
 `validate` and `inspect` check aliases and reference syntax. Their first live
 call checks that the referenced export exists and is callable. For tools with
 a connection, the schema and export are also checked during validation.
@@ -337,7 +376,7 @@ for a runnable configuration with a local module and both built-ins.
 ### Discover modules from an MCP client
 
 Call `toolring_catalog` with `{}` to list the available aliases. This reads
-the active registry and local YAML module names without running their loaders.
+the active registry and YAML module aliases without running their loaders.
 Call it again with an alias such as `{"module":"postgres"}` to inspect its
 named function exports. This can import the chosen module and run its top-level
 initialization. Discovery does not invoke its operations or call `connect`.
@@ -447,7 +486,7 @@ Keep them under operator control when the agent has filesystem tools. The policy
 covers named module dispatch. Shell commands and local handlers have their own
 permissions.
 
-### Install a shared registry
+### Optional shared registry
 
 A separate npm package can supply modules for several profiles. Install the
 registry package alongside `@sudohackin/toolring-mcp`, with the operation packages listed in
@@ -483,6 +522,51 @@ through MCP.
 
 Try the shared registry from a built checkout with
 `node dist/index.js serve examples/preloaded.yaml --registry examples/registry.mjs`.
+
+### Select modules for a profile
+
+`enabled-modules` lists the built-in, registry, and YAML module aliases available
+to the profile. An omitted list enables all registered and YAML aliases for
+compatibility. An empty list disables every module. The catalog, published tools,
+connections, direct calls and Bash stages all use this selection.
+
+```yaml
+enabled-modules: [text]
+allow-unpublished-tools: true
+call-policy:
+  default: deny
+  rules:
+    - { call: text.normalizeWhitespace, action: allow }
+    - { call: postgres.describeTable, action: allow }
+tools: []
+```
+
+With this file saved as `toolring.yaml`, run
+`toolring call text.normalizeWhitespace 'text= hello   world '`. The result is
+`hello world`. Running `toolring inspect` succeeds and prints a warning on stderr
+for the dormant PostgreSQL rule. Enabling an unknown alias, or using a disabled
+module in a published tool, sequence or connection, is a configuration error.
+
+Direct CLI calls use the same `allow-unpublished-tools` switch and `call-policy`
+as the MCP generic caller. Arguments written as `name=value` are strings. Pass
+one quoted JSON object for typed values, and use `--connection <alias>` to select
+a configured connection. To use the guarded PostgreSQL profile, install
+`@sudohackin/toolring-postgres` in the project, copy its `guarded.yaml` to
+`toolring.yaml`, and add the package under `modules`.
+
+```yaml
+modules:
+  postgres: "@sudohackin/toolring-postgres"
+```
+
+```bash
+toolring call postgres.describeTable --connection pg_read table=orders
+```
+
+When a profile sets `enabled-modules` or enables unpublished tools, `run_bash`
+reserves stage names of the form `module.function` for direct module calls.
+An unavailable module stops the pipeline before any stage executes. To run an
+external executable with a name of that form, publish it under a tool name.
 
 ### Configure a connection
 
@@ -567,23 +651,16 @@ export function status({ service }: { service: string }, { connection }: Connect
 }
 ```
 
-**2. Register the package once.** In your shared registry package, add
-`@company/service-tools` to `dependencies`, include `registry.mjs` in `files`,
-and add this alias to the file's default export:
+**2. Install the package in the profile project.** Run `pnpm add @company/service-tools`
+from the project that owns the YAML file.
 
-```js
-export default {
-  services: () => import("@company/service-tools"),
-};
-```
-
-Run `npm pack --dry-run` in each package to check which files it ships. Install
-the registry alongside a build of `toolring` that supports `--registry`.
-
-**3. Write and validate a profile.** A profile using the shared registry can
-declare the connection and tool directly:
+**3. Write and validate a profile.** Declare the module alongside its connection
+and published tool.
 
 ```yaml
+modules:
+  services: "@company/service-tools"
+
 connections:
   demo_read:
     module: services
@@ -600,14 +677,14 @@ tools:
 ```
 
 ```bash
-toolring validate ./profile.yaml --registry ./node_modules/@company/mcp-modules/registry.mjs
-toolring inspect ./profile.yaml --registry ./node_modules/@company/mcp-modules/registry.mjs
+toolring validate ./profile.yaml
+toolring inspect ./profile.yaml
 ```
 
 `validate` reports connection setting errors by YAML path. `inspect` shows
 the published tools and their parameters. For a live test with the demo
-module, set `TOOLRING_DEMO_TOKEN=demo`, run `serve` with the same profile and
-registry, and call `service_status` with `{"service":"api"}` over MCP.
+module, set `TOOLRING_DEMO_TOKEN=demo`, run `serve` with the same profile,
+and call `service_status` with `{"service":"api"}` over MCP.
 
 ### Run a sequence of module calls
 
@@ -777,12 +854,13 @@ published tool boundaries exchange UTF-8 text.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `allow-unpublished-tools` | boolean | `false` | Expose `toolring_call` for direct calls to module exports |
+| `allow-unpublished-tools` | boolean | `false` | Enable direct module exports in the CLI, `toolring_call`, and `run_bash` |
 | `call-policy` | object | omitted | Rules and default action for named module calls. An omitted policy permits calls reachable through the profile. |
 | `bash-policy` | object | omitted | Publish `run_bash` with pipeline stage rules and optional tool stdin bindings. |
 | `prefix` | string | — | Tool name prefix, e.g. `ffmpeg` → `ffmpeg_probe` |
 | `env` | map | — | Extra env vars for every spawned command |
-| `modules` | map | — | Snake_case aliases for reusable local `.mjs` modules |
+| `modules` | map | — | Map snake_case aliases to JavaScript file paths or installed npm package names |
+| `enabled-modules` | array | all available aliases | Select the built-in, registered, and YAML-declared modules this profile can use |
 | `connections` | map | — | Named settings validated by the selected module's schema |
 | `tools` | array | *required* | The tools to expose |
 

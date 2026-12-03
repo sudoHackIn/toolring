@@ -8,7 +8,7 @@ import { z } from "zod";
 import { bashWhen } from "./bash-when.js";
 import { argumentPattern, commandMatch, optionRequirement } from "./argv-policy.js";
 import { parseToolTokens } from "./pipeline-io.js";
-import { builtinModules, moduleAliasPattern, splitModuleCall, type ModuleRegistry } from "./modules.js";
+import { builtinModules, isModulePackage, moduleAvailabilityError, moduleAliasPattern, splitModuleCall, type ModuleRegistry } from "./modules.js";
 
 /* ------------------------------------------------------------------ */
 /* Schema                                                              */
@@ -23,6 +23,10 @@ const commandCondition = z.record(
 ).refine(condition => Object.keys(condition).length > 0, "when requires at least one parameter");
 const modulePath = z.string().refine(filename => filename.endsWith(".mjs") && !/[\0\r\n]/.test(filename), {
   message: "must be a local .mjs path",
+});
+const moduleSource = z.string().refine(source => !/[\0\r\n]/.test(source)
+  && (isModulePackage(source) || /\.(?:mjs|cjs|js)$/.test(source) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(source)), {
+  message: "must be a JavaScript file path or an installed npm package name",
 });
 
 const inputParamSchema = z.object({
@@ -180,7 +184,8 @@ export const configSchema = z.object({
   /** Tool namespace prefix, e.g. "ffmpeg" → tools named "ffmpeg_probe". */
   prefix: z.string().regex(/^[a-z][a-z0-9-]*$/).optional(),
   env: z.record(z.string()).optional(),
-  modules: z.record(moduleAlias, modulePath).optional(),
+  modules: z.record(moduleAlias, moduleSource).optional(),
+  "enabled-modules": z.array(moduleAlias).optional(),
   connections: z.record(moduleAlias, z.object({ module: moduleAlias }).passthrough()).optional(),
   tools: z.array(toolSchema), // may be empty in auto-discovery server mode
 });
@@ -205,10 +210,31 @@ export function moduleCalls(tool: ToolSpec): readonly ModuleCall[] {
   return steps ?? (call === undefined ? [] : [{ call, connection }]);
 }
 
-export function isPipelineModuleCall(name: string, cfg: ToolringConfig, registry: ModuleRegistry): boolean {
-  if (!cfg["allow-unpublished-tools"] || !moduleCallPattern.test(name)) return false;
-  const [alias] = splitModuleCall(name);
-  return registry.has(alias) || Object.hasOwn(cfg.modules ?? {}, alias);
+/** With an explicit module list, module.function stages keep their meaning even when disabled. */
+export function pipelineModuleAlias(name: string, cfg: ToolringConfig): string | undefined {
+  if (!moduleCallPattern.test(name)) return undefined;
+  if (!cfg["allow-unpublished-tools"] && cfg["enabled-modules"] === undefined) return undefined;
+  return splitModuleCall(name)[0];
+}
+
+/** Policy-only references are dormant until their module is enabled. */
+export function policyModuleWarnings(cfg: ToolringConfig, registry: ModuleRegistry): string[] {
+  const warnings: string[] = [];
+  function check(alias: string | undefined, target: string, location: string) {
+    const problem = alias && moduleAvailabilityError(alias, cfg, registry);
+    if (problem) warnings.push(`${location}: "${target}" — ${problem}.`);
+  }
+  cfg["call-policy"]?.rules.forEach(({ call }, i) => check(splitModuleCall(call)[0], call, `call-policy.rules[${i}]`));
+  const bash = cfg["bash-policy"];
+  function checkCommand(command: string, location: string) {
+    check(pipelineModuleAlias(command, cfg), command, location);
+  }
+  bash?.rules.forEach(({ command }, i) => checkCommand(command, `bash-policy.rules[${i}]`));
+  bash?.guards?.forEach(({ command }, i) => checkCommand(command, `bash-policy.guards[${i}]`));
+  for (const command of Object.keys(bash?.["command-defaults"] ?? {})) {
+    checkCommand(command, "bash-policy.command-defaults");
+  }
+  return warnings;
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,20 +273,22 @@ export function parseConfig(raw: string, registry: ModuleRegistry = builtinModul
 
 /** Cross-field validations that zod alone cannot express. */
 function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
-  const hasModule = (alias: string) => registry.has(alias) || Object.hasOwn(cfg.modules ?? {}, alias);
+  for (const alias of cfg["enabled-modules"] ?? []) {
+    const problem = moduleAvailabilityError(alias, cfg, registry);
+    if (problem) throw new ConfigError(`enabled-modules: ${problem}.`);
+  }
   for (const alias of Object.keys(cfg.modules ?? {})) {
     if (registry.has(alias)) {
       throw new ConfigError(`Module alias "${alias}" is reserved for a preloaded module.`);
     }
   }
   for (const [name, { module }] of Object.entries(cfg.connections ?? {})) {
-    if (!hasModule(module)) {
-      throw new ConfigError(`connections.${name}.module: unknown module alias "${module}".`);
-    }
+    const problem = moduleAvailabilityError(module, cfg, registry);
+    if (problem) throw new ConfigError(`connections.${name}.module: ${problem}.`);
   }
   for (const [index, rule] of (cfg["call-policy"]?.rules ?? []).entries()) {
     const label = `call-policy.rules[${index}]`;
-    validateModuleCall(rule, cfg, registry, label);
+    validateModuleCall(rule, cfg, registry, label, true);
     const allowed = rule["allowed-args"];
     if (allowed && Object.keys(rule.when ?? {}).some(key => !allowed.includes(key))) {
       throw new ConfigError(`${label}: keys in when must also appear in allowed-args.`);
@@ -330,13 +358,15 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
     }
   }
   for (const [i, guard] of (cfg["bash-policy"]?.guards ?? []).entries()) {
-    if (cfg.tools.some(tool => prefixedName(cfg, tool) === guard.command) || isPipelineModuleCall(guard.command, cfg, registry)) {
+    const alias = pipelineModuleAlias(guard.command, cfg);
+    if (cfg.tools.some(tool => prefixedName(cfg, tool) === guard.command) || (alias && !moduleAvailabilityError(alias, cfg, registry))) {
       throw new ConfigError(`bash-policy.guards[${i}] requires an external command.`);
     }
   }
   for (const [i, rule] of (cfg["bash-policy"]?.rules ?? []).entries()) {
-    const tool = cfg.tools.find(tool => prefixedName(cfg, tool) === rule.command)
-      ?? (isPipelineModuleCall(rule.command, cfg, registry) ? { name: rule.command } : undefined);
+    const alias = pipelineModuleAlias(rule.command, cfg);
+    if (alias && moduleAvailabilityError(alias, cfg, registry)) continue;
+    const tool = cfg.tools.find(tool => prefixedName(cfg, tool) === rule.command) ?? (alias ? { name: rule.command } : undefined);
     if (tool && rule.when) throw new ConfigError(`bash-policy.rules[${i}].when requires an external command.`);
     if (tool && rule.match) throw new ConfigError(`bash-policy.rules[${i}].match requires an external command.`);
     if (!tool || !rule.argv) continue;
@@ -365,13 +395,15 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
 }
 
 /** Resolve the same module and connection names for YAML and direct MCP calls. */
-export function validateModuleCall(step: ModuleCall, cfg: ToolringConfig, registry: ModuleRegistry, label: string): void {
+export function validateModuleCall(step: ModuleCall, cfg: ToolringConfig, registry: ModuleRegistry, label: string, policyRule = false): void {
   const [alias, exportName] = splitModuleCall(step.call);
   if (exportName === "default") {
     throw new ConfigError(`${label}: call requires a named module export.`);
   }
-  if (!registry.has(alias) && !Object.hasOwn(cfg.modules ?? {}, alias)) {
-    throw new ConfigError(`${label}: unknown module alias "${alias}".`);
+  const problem = moduleAvailabilityError(alias, cfg, registry);
+  if (problem) {
+    if (policyRule) return;
+    throw new ConfigError(`${label}: ${problem}.`);
   }
   if (step.connection !== undefined && !Object.hasOwn(cfg.connections ?? {}, step.connection)) {
     throw new ConfigError(`${label}: unknown connection "${step.connection}".`);

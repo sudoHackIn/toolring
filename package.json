@@ -52,6 +52,7 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
+    "import-meta-resolve": "^4.2.0",
     "yaml": "^2.8.0",
     "zod": "^3.25.0"
   },

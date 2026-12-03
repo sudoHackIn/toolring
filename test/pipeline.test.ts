@@ -252,6 +252,32 @@ test("unpublished module stages pipe named arguments, JSON and projections over 
   assert.deepEqual(disabled.calls, []);
 });
 
+test("catalog, generic calls and pipeline stages honor the profile's enabled modules", async t => {
+  const profile = {
+    "enabled-modules": [] as string[],
+    "allow-unpublished-tools": true,
+    "bash-policy": { default: "allow" },
+    "call-policy": { default: "deny", rules: [{ call: "demo.tap", action: "allow" }] },
+    tools: [],
+  };
+  const disabled = await fixture(t, JSON.stringify(profile));
+  const catalog = await disabled.client.callTool({ name: "toolring_catalog" });
+  assert.deepEqual(catalog.content, [{ type: "text", text: '{"modules":[]}' }]);
+  for (const [name, args] of [
+    ["toolring_catalog", { module: "demo" }], ["toolring_call", { call: "demo.tap" }],
+    ["run_bash", { script: "demo.tap", dryRun: true }],
+  ] as const) {
+    const result = await disabled.client.callTool({ name, arguments: args });
+    assert.ok(result.isError);
+    assert.match(JSON.stringify(result.content), /module/i);
+  }
+  assert.deepEqual(disabled.calls, []);
+  const enabled = await fixture(t, JSON.stringify({ ...profile, "enabled-modules": ["demo"] }));
+  assert.ok(!(await enabled.run("demo.tap")).isError);
+  assert.ok((await enabled.run("demo.mark")).isError);
+  assert.deepEqual(enabled.calls, ["tap"]);
+});
+
 test("direct call policy also controls unpublished stages before execution and after stdin", async t => {
   const cfg = {
     ...profile,

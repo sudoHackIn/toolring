@@ -1,22 +1,13 @@
 #!/usr/bin/env node
-/**
- * toolring — publish CLI commands and Node.js handlers as MCP tools.
- *
- * Usage:
- *   toolring serve <config.yaml> [--dry-run]   start MCP server (--dry-run: no execution)
- *   toolring validate <config.yaml>   check a config file
- *   toolring inspect <config.yaml>    print the tools that would be exposed
- *   toolring call <config.yaml> <tool> [name=value ...]   run a tool once
- */
-import { readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { Console } from "node:console";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
-import { prefixedName, parseConfig, ConfigError } from "./config.js";
+import { prefixedName, parseConfig, policyModuleWarnings, ConfigError } from "./config.js";
 import { buildInputSchema } from "./schema.js";
 import { packageVersion, runStdio } from "./server.js";
-import { callConfiguredTool } from "./call.js";
+import { callConfiguredTool, streamToStdout } from "./call.js";
 import { builtinModules, loadModuleRegistry, type ModuleRegistry } from "./modules.js";
 import { prepareConnections } from "./connections.js";
 
@@ -33,7 +24,7 @@ function readConfig(path: string, registry: ModuleRegistry) {
     return parseConfig(raw, registry);
   } catch (e) {
     if (e instanceof ConfigError) {
-      console.error(`toolring: ${e.message}`);
+      console.error(`toolring: invalid config in ${path}: ${e.message}`);
       process.exit(1);
     }
     throw e;
@@ -47,74 +38,103 @@ function usage(error?: string): never {
   toolring --version                       Print the installed package version
   toolring skill [name]                    Print SKILL.md (default: toolring)
   toolring skills [name]                   List project skills or print a named SKILL.md
-  toolring serve <config.yaml> [--dry-run]   Start an MCP server on stdio
+  toolring [-f <file>] serve [--dry-run]     Start an MCP server on stdio
+  toolring [-f <file>] validate              Validate a config file
+  toolring [-f <file>] inspect               Show the tools that would be exposed
+  toolring [-f <file>] call <tool> [name=value ...] [--dry-run]
+      Run a published tool or an enabled module.function with allow-unpublished-tools: true.
+      Pass name=value arguments or one quoted JSON object. Use --connection <alias> for a direct module call.
+      Example: toolring -f examples/node.yaml call status service=api details=true
+      -f <file>   use this file instead of $TOOLRING_CONFIG or the nearest toolring.yaml
+                  (search from the current directory up to the Git root, inclusive)
+      A positional config file immediately after the command is also supported.
       --dry-run   show what each tool call would run, never execute
-  toolring validate <config.yaml>            Validate a config file
-  toolring inspect <config.yaml>             Show the tools that would be exposed
-  toolring call <config.yaml> <tool> [name=value ...] [--dry-run]
-      Run a tool by its published name. You can also pass one quoted JSON object.
-      Example: toolring call examples/node.yaml status service=api details=true
       --registry <path>   load an external module registry for any of these commands
 `);
   process.exit(error ? 2 : 0);
 }
 
-/** Candidates checked when running as a server with no explicit config. */
-function autoDiscoverConfig(registry: ModuleRegistry): { path: string | null; config: ReturnType<typeof parseConfig> } {
+function discoverConfig(bareServer: boolean): string {
   const env = process.env.TOOLRING_CONFIG || process.env.CONFIG2MCP_CONFIG;
-  const builtin = path.join(path.dirname(fileURLToPath(import.meta.url)), "default-tools.yaml");
-  const candidates = [
-    ...(env ? [env] : []),
-    "tools.yaml",
-    "tools.yml",
-    "toolring.yaml",
-    "toolring.yml",
-    "config2mcp.yaml",
-    "config2mcp.yml",
-    builtin,
-  ];
-  for (const p of candidates) {
-    try {
-      return { path: p, config: parseConfig(readFileSync(p, "utf8"), registry) };
-    } catch (e) {
-      if (e instanceof ConfigError) {
-        // a candidate exists but is invalid — surface the error loudly
-        console.error(`toolring: invalid config in ${p}: ${e.message}`);
-        process.exit(1);
-      }
-      // missing file — try next candidate
+  if (env) return env;
+
+  const cwd = process.cwd();
+  if (lstatSync("toolring.yaml", { throwIfNoEntry: false })) return "toolring.yaml";
+
+  // A .git file marks a worktree or submodule just as a .git directory marks a checkout.
+  let root = cwd;
+  while (!lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })) {
+    const parent = path.dirname(root);
+    if (parent === root) {
+      root = cwd; // Outside Git, only the invocation directory is in scope.
+      break;
     }
+    root = parent;
   }
-  return { path: null, config: parseConfig("tools: []", registry) };
+  for (let dir = cwd; dir !== root;) {
+    dir = path.dirname(dir);
+    const candidate = path.join(dir, "toolring.yaml");
+    if (lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
+  }
+
+  if (bareServer) {
+    for (const name of ["tools.yaml", "tools.yml", "toolring.yml", "config2mcp.yaml", "config2mcp.yml"]) {
+      if (lstatSync(name, { throwIfNoEntry: false })) return name;
+    }
+    return fileURLToPath(new URL("./default-tools.yaml", import.meta.url));
+  }
+  throw new Error("No toolring.yaml found. Pass -f <file> or set TOOLRING_CONFIG.");
 }
 
 function parseArguments(argv: string[]) {
   const args = argv.values();
   const positional: string[] = [];
   let registryPath: string | undefined;
-  let unknownOption: string | undefined;
+  let connection: string | undefined;
+  let configPath: string | undefined;
   let dryRun = false;
   for (const arg of args) {
-    if (arg === "--registry" || arg.startsWith("--registry=")) {
+    if (arg === "-f") {
+      if (configPath !== undefined) usage("-f can be specified only once.");
+      configPath = args.next().value;
+      if (!configPath || configPath.startsWith("-")) usage("-f requires a file path.");
+    } else if (arg === "--registry" || arg.startsWith("--registry=")) {
       if (registryPath !== undefined) usage("--registry can be specified only once.");
       registryPath = arg === "--registry" ? args.next().value : arg.slice("--registry=".length);
-      if (!registryPath || registryPath.startsWith("--")) usage("--registry requires a file path.");
+      if (!registryPath || registryPath.startsWith("-")) usage("--registry requires a file path.");
+    } else if (arg === "--connection" || arg.startsWith("--connection=")) {
+      if (connection !== undefined) usage("--connection can be specified only once.");
+      connection = arg === "--connection" ? args.next().value : arg.slice("--connection=".length);
+      if (!connection || connection.startsWith("-")) usage("--connection requires a connection alias.");
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--help" || arg === "-h") {
       usage();
-    } else if (arg.startsWith("--")) {
-      unknownOption ??= arg;
+    } else if (arg.startsWith("-")) {
+      usage(`Unknown option "${arg}".`);
     } else {
       positional.push(arg);
     }
   }
-  const [cmd, configPath, ...rest] = positional;
-  if (cmd === "call") {
-    if (unknownOption) usage(`Unknown option "${unknownOption}".`);
-    if (!configPath || !rest[0]) usage("call requires a config file and a tool name.");
+  const [cmd, ...rest] = positional;
+  if (cmd && !["serve", "validate", "inspect", "call"].includes(cmd)) usage(`Unknown command "${cmd}".`);
+  // In the legacy "call <file> <tool>" form the second operand is a tool
+  // name. In "call <tool> [input]" it is absent, name=value, or a JSON object.
+  const second = rest[1];
+  const positionalFile = cmd === "call"
+    ? second !== undefined && !second.includes("=") && !second.trimStart().startsWith("{")
+    : rest.length > 0;
+  if (positionalFile) {
+    if (configPath !== undefined) usage("Specify the config file only once.");
+    configPath = rest.shift();
   }
-  return { cmd, configPath, rest, dryRun, registryPath };
+  if (cmd === "call") {
+    if (!rest[0]) usage("call requires a tool name.");
+  } else if (rest.length) {
+    usage(`${cmd} accepts at most one config file.`);
+  }
+  if (connection !== undefined && cmd !== "call") usage("--connection is only available for call.");
+  return { cmd, configPath, rest, dryRun, registryPath, connection };
 }
 
 async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
@@ -157,46 +177,31 @@ async function main(): Promise<void> {
     process.stdout.write(readFileSync(new URL(`${name}/SKILL.md`, directory)));
     return;
   }
-  const { cmd, configPath, rest, dryRun, registryPath } = parseArguments(argv);
+  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection } = parseArguments(argv);
+  const configPath = explicitPath ?? discoverConfig(!cmd);
   const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
 
-  // No subcommand: run as a server (MCP convention — e.g. `npx @sudohackin/toolring-mcp` or
-  // being spawned directly by a proxy/orchestrator like Glama's mcp-proxy).
-  // Config is auto-discovered; with no config found we serve zero tools and
-  // explain how to add some, instead of exiting.
-  if (!cmd) {
-    const { path, config } = autoDiscoverConfig(registry);
-    if (!path) {
-      console.error(
-        "toolring: no config found (looked at $TOOLRING_CONFIG, ./tools.yaml, ./toolring.yaml); " +
-        "falling back to the built-in safe default (read-only file tools). " +
-        "Pass a config file or set TOOLRING_CONFIG to customize.",
-      );
-    } else {
-      console.error(`toolring: serving from ${path}`);
-    }
-    await runStdio(config, { configPath: path ?? undefined, env: config.env, dryRun, registry, registryPath });
-    return;
-  }
-
-
-  switch (cmd) {
+  // With no subcommand, start an MCP server on stdio.
+  switch (cmd ?? "serve") {
     case "call": {
       const cfg = readConfig(configPath, registry);
       const [name, ...tokens] = rest;
       globalThis.console = new Console(process.stderr);
-      const result = await callConfiguredTool(cfg, name, tokens, { configPath, env: cfg.env, dryRun, registry });
-      const output = result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
-      const stream = result.isError ? process.stderr : process.stdout;
-      stream.write(output.endsWith("\n") ? output : output + "\n");
-      // A module can keep a pool or timer open. Flush both streams before ending this one-shot invocation.
-      await Promise.all([process.stdout, process.stderr].map(stream =>
-        new Promise<void>(resolve => stream.write("", () => resolve())),
-      ));
+      const result = await callConfiguredTool(cfg, name, tokens, {
+        configPath, env: cfg.env, dryRun, registry, connection, stream: streamToStdout,
+      });
+      if (result.content.length) {
+        const output = result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+        const stream = result.isError ? process.stderr : process.stdout;
+        await new Promise<void>(resolve => stream.write(output.endsWith("\n") ? output : output + "\n", () => resolve()));
+      }
+      // Stdout writes have completed. Flush module diagnostics before exiting even if a pool is still open.
+      await new Promise<void>(resolve => process.stderr.write("", () => resolve()));
       process.exit(result.isError ? 1 : 0);
     }
     case "serve": {
       const cfg = readConfig(configPath, registry);
+      if (!cmd) console.error(`toolring: serving from ${configPath}`);
       if (dryRun) {
         console.error("toolring: --dry-run enabled — tool calls will show what would run.");
       }
@@ -210,6 +215,7 @@ async function main(): Promise<void> {
     }
     case "inspect": {
       const cfg = await readValidatedConfig(configPath, registry);
+      for (const warning of policyModuleWarnings(cfg, registry)) console.error(`toolring: warning: ${warning}`);
       for (const t of cfg.tools) {
         const name = prefixedName(cfg, t);
         let target: string;
@@ -232,8 +238,6 @@ async function main(): Promise<void> {
       }
       return;
     }
-    default:
-      usage(`Unknown command "${cmd}".`);
   }
 }
 

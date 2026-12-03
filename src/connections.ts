@@ -28,7 +28,7 @@ export async function prepareConnections(
     try {
       let exports = modules.get(module);
       if (exports === undefined) {
-        exports = await resolveModuleLoader(module, configDir, cfg.modules, registry)();
+        exports = await resolveModuleLoader(module, configDir, cfg, registry)();
         modules.set(module, exports);
       }
       const definition = exports?.connection as Partial<ConnectionDefinition<unknown, unknown>> | undefined;
@@ -85,7 +85,7 @@ export async function validateConnectionToolCalls(
       let exports = modules.get(alias);
       if (exports === undefined) {
         try {
-          exports = await resolveModuleLoader(alias, configDir, cfg.modules, registry)();
+          exports = await resolveModuleLoader(alias, configDir, cfg, registry)();
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           throw new ConfigError(`${label}: could not load module "${alias}": ${message}`);

@@ -90,7 +90,7 @@ interface NodeTarget {
 function resolveNodeTarget(
   spec: ModuleCall | { handler: string },
   configDir: string,
-  modules: ToolringConfig["modules"],
+  cfg: ToolringConfig,
   registry: ModuleRegistry,
   connections: ReadonlyMap<string, PreparedConnection>,
 ): NodeTarget {
@@ -111,7 +111,7 @@ function resolveNodeTarget(
     exportName,
     load: connection?.module === alias
       ? async () => connection.exports
-      : resolveModuleLoader(alias, configDir, modules, registry),
+      : resolveModuleLoader(alias, configDir, cfg, registry),
     connection,
   };
 }
@@ -260,7 +260,7 @@ function createNodeHandler(
 ) {
   const configDir = configDirectory(opts.configPath);
   const registry = opts.registry ?? builtinModules;
-  const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg.modules, registry, connections));
+  const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg, registry, connections));
   const moduleTargets = calls.filter((call): call is ModuleCall => "call" in call);
   const policy = cfg["call-policy"];
   const enforcePolicy = policy && (policy.scope === "all" || name === callToolName);
@@ -280,10 +280,15 @@ function createNodeHandler(
 /** Bind one configured tool to the execution path shared by MCP and the CLI. */
 export function createToolHandler(
   cfg: ToolringConfig,
-  spec: ToolSpec,
+  spec: ToolSpec | ModuleCall,
   opts: ExecutionOptions,
   connections: ReadonlyMap<string, PreparedConnection>,
 ): (args: Record<string, unknown>, request?: ToolRequest) => Promise<CallToolResult> {
+  if (!("name" in spec)) {
+    if (!cfg["allow-unpublished-tools"]) throw new Error("Direct module calls require allow-unpublished-tools: true.");
+    validateModuleCall(spec, cfg, opts.registry ?? builtinModules, spec.call);
+    return createNodeHandler(cfg, callToolName, [spec], false, opts, connections);
+  }
   if (spec.command !== undefined) {
     return async (args, request) => {
       try {
@@ -324,7 +329,7 @@ function prepareTools(
             "  1. Write a config file (see https://github.com/sudoHackIn/toolring#config-reference)\n" +
             "  2. Restart with: toolring serve <config.yaml>\n" +
             "     or set TOOLRING_CONFIG=<path> and run bare \"toolring\"\n\n" +
-            "Auto-discovery looks at: $TOOLRING_CONFIG, ./tools.yaml, ./toolring.yaml",
+            "For automatic discovery, save toolring.yaml in the working directory or an ancestor up to the Git root.",
         }],
         isError: false,
       }),
@@ -392,9 +397,7 @@ class ConfiguredServer extends McpServer {
               confirm: plan => confirmInvocation(plan, this.server, request),
               invoke: (target, args, confirm, pipeOutput, stream) => {
                 const execution = { ...opts, server: this.server, confirm, pipeOutput, stream };
-                const handler = "params" in target
-                  ? createToolHandler(cfg, target, execution, connections)
-                  : createNodeHandler(cfg, callToolName, [target], false, execution, connections);
+                const handler = createToolHandler(cfg, target, execution, connections);
                 return handler(args, request);
               },
             });
@@ -424,9 +427,7 @@ function registerModuleCaller(
     inputSchema: moduleCallSchema.extend({ args: moduleArgsSchema.default({}) }),
   }, async ({ args, ...call }, request): Promise<CallToolResult> => {
     try {
-      const registry = opts.registry ?? builtinModules;
-      validateModuleCall(call, cfg, registry, callToolName);
-      const invoke = createNodeHandler(cfg, callToolName, [call], false, { ...opts, server: server.server }, connections);
+      const invoke = createToolHandler(cfg, call, { ...opts, server: server.server }, connections);
       return await invoke(args, request);
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };

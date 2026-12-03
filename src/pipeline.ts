@@ -3,10 +3,10 @@ import { argumentMismatch, commandMismatch, guardMismatch, type ArgumentPattern 
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
-  bashToolName, commandNamePattern, isPipelineModuleCall, managementToolNames, moduleArgsSchema, moduleCalls, moduleCallSchema,
+  bashToolName, commandNamePattern, pipelineModuleAlias, managementToolNames, moduleArgsSchema, moduleCalls, moduleCallSchema,
   prefixedName, validateModuleCall, type ToolringConfig, type ModuleCall, type ToolSpec,
 } from "./config.js";
-import type { ModuleRegistry } from "./modules.js";
+import { moduleAvailabilityError, type ModuleRegistry } from "./modules.js";
 import { commandAction, moduleAction, selectAction, type Action } from "./call-policy.js";
 import { buildZodShape, parseInput } from "./schema.js";
 import { parsePipeline, stdinMarker, type PipelineStage } from "./pipeline-parser.js";
@@ -210,8 +210,11 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     if (managementToolNames.has(command) || command === bashToolName || command === "toolring_help" && !tools.has(command)) {
       throw new Error(`Management tool "${command}" cannot be a pipeline stage.`);
     }
-    const spec = tools.get(command)
-      ?? (isPipelineModuleCall(command, cfg, opts.registry) ? { name: command } : undefined);
+    const alias = pipelineModuleAlias(command, cfg);
+    const problem = alias && moduleAvailabilityError(alias, cfg, opts.registry);
+    if (problem) throw new Error(`Stage "${command}": ${problem}.`);
+    if (alias && !cfg["allow-unpublished-tools"]) throw new Error("Direct module calls require allow-unpublished-tools: true.");
+    const spec = tools.get(command) ?? (alias ? { name: command } : undefined);
     if (!spec && !commandNamePattern.test(command)) throw new Error(`Expected a bare command name at stage ${index + 1}.`);
     const invocation = spec ? parseToolTokens(spec, argv, stage.stdinArgs) : { argv, fields: [], stdinArgs: stage.stdinArgs ?? [] };
     const decision = bashDecision(policy, command, invocation.argv, invocation.stdinArgs);

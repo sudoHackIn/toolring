@@ -16,10 +16,18 @@ for the role that should perform the operations.
 ```sh
 npm install @sudohackin/toolring-mcp @sudohackin/toolring-postgres
 module_dir=./node_modules/@sudohackin/toolring-postgres
-cp "$module_dir/profile.yaml" postgres.yaml
-npx toolring validate postgres.yaml --registry "$module_dir/registry.mjs"
-npx toolring serve postgres.yaml --registry "$module_dir/registry.mjs"
+cp "$module_dir/profile.yaml" toolring.yaml
 ```
+
+Add the module to that copy of `toolring.yaml`.
+
+```yaml
+modules:
+  postgres: "@sudohackin/toolring-postgres"
+```
+
+Run `npx toolring validate` to check the profile and `npx toolring serve` to
+start the server.
 
 The [minimal profile](profile.yaml) publishes `postgres_describe_table` with a
 required string argument, `table`, and an optional statement timeout. The existing `describeTable` and `listTables`

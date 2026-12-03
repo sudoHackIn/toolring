@@ -8,9 +8,9 @@ export async function inspectCatalog(
   configPath: string | undefined, connections: ReadonlyMap<string, PreparedConnection>,
 ) {
   if (alias === undefined) {
-    return { modules: [...new Set([...registry.keys(), ...Object.keys(cfg.modules ?? {})])].sort() };
+    return { modules: [...new Set(cfg["enabled-modules"] ?? [...registry.keys(), ...Object.keys(cfg.modules ?? {})])].sort() };
   }
-  const load = resolveModuleLoader(alias, configDirectory(configPath), cfg.modules, registry);
+  const load = resolveModuleLoader(alias, configDirectory(configPath), cfg, registry);
   const bindings = Object.keys(cfg.connections ?? {}).filter(name => cfg.connections?.[name].module === alias).sort();
   const exports = connections.get(bindings[0])?.exports ?? await load();
   if (typeof exports !== "object" || exports === null) throw new Error(`Expected exports from module "${alias}".`);

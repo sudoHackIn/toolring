@@ -15,11 +15,8 @@
   "name": "@company/catalog-tools",
   "version": "0.1.0",
   "type": "module",
-  "exports": {
-    ".": "./dist/index.js",
-    "./registry": "./registry.mjs"
-  },
-  "files": ["dist", "registry.mjs", "profile.yaml"],
+  "exports": "./dist/index.js",
+  "files": ["dist", "profile.yaml"],
   "scripts": {
     "build": "toolring-catalog-gen && tsc -p tsconfig.json",
     "prepack": "pnpm run build"
@@ -93,17 +90,12 @@ export { operationMetadata } from "./operation-metadata.generated.js";
 
 ## 3. Свяжите пакет с YAML
 
-**`modules/catalog/registry.mjs`**
-
-```js
-export default {
-  catalog: () => import("./dist/index.js"),
-};
-```
-
 **`modules/catalog/profile.yaml`**
 
 ```yaml
+modules:
+  catalog: "@company/catalog-tools"
+
 connections:
   internal_catalog:
     module: catalog
@@ -120,7 +112,7 @@ tools:
       - { name: service, type: string, required: true }
 ```
 
-Здесь `catalog` — псевдоним из реестра, `findOwner` — точное имя экспорта, `internal_catalog` — набор настроек. Клиент видит имя `service_owner` и параметр `service`. Чтобы дать клиенту следующую операцию, экспортируйте функцию и добавьте запись в `tools`. YAML поддерживает параметры типов `string`, `number` и `boolean`. Для непустого массива строк укажите `type: "string[]"`.
+Здесь `catalog` — псевдоним из `modules`, `findOwner` — точное имя экспорта, `internal_catalog` — набор настроек. Клиент видит имя `service_owner` и параметр `service`. Чтобы дать клиенту следующую операцию, экспортируйте функцию и добавьте запись в `tools`. YAML поддерживает параметры типов `string`, `number` и `boolean`. Для непустого массива строк укажите `type: "string[]"`.
 
 Операция может использовать подключение другого модуля. При `call: reports.check_db` и `connection: pg_read` сервер загружает функцию из `reports`, а клиент для `ctx.connection` получает из подключения `pg_read`. Если у `connections.pg_read` стоит `module: postgresql`, настройки проверяет и клиент создаёт модуль `postgresql`. Пул общий для всех операций с тем же алиасом подключения. Функция должна принимать клиент этого типа.
 
@@ -128,7 +120,7 @@ tools:
 
 Начиная с toolring **0.2.0**, оператор может добавить в корень профиля
 `allow-unpublished-tools: true`. После загрузки профиля в `tools/list` появится
-`toolring_call`. Для вызова достаточно реестра и подключения из примера выше,
+`toolring_call`. Для вызова достаточно модуля и подключения из примера выше,
 даже если список `tools` пуст. Параметры запроса MCP `tools/call` для этого примера:
 
 ```json
@@ -182,8 +174,8 @@ call-policy:
 ```sh
 pnpm install
 pnpm build
-node dist/index.js validate modules/catalog/profile.yaml --registry modules/catalog/registry.mjs
-node dist/index.js inspect modules/catalog/profile.yaml --registry modules/catalog/registry.mjs
+node dist/index.js validate modules/catalog/profile.yaml
+node dist/index.js inspect modules/catalog/profile.yaml
 ```
 
 При добавлении зависимостей сохраните обновлённый `pnpm-lock.yaml` вместе с модулем. На CI используйте `pnpm install --frozen-lockfile`. Корневой `pnpm build` сначала собирает CLI и объявления типов, затем пакеты из `modules/*`. После первой сборки для правок в модуле достаточно `pnpm --filter @company/catalog-tools build`.
@@ -206,14 +198,14 @@ pnpm --filter @company/catalog-tools publish
 
 При публикации `prepack` запускает компиляцию TypeScript, а pnpm сам упаковывает файлы из `files` и отправляет их в реестр. Оператор получает готовый JavaScript в `dist/`.
 
-**У оператора.** В проекте с установленным CLI Toolring установите опубликованную версию обычной командой `npm install @company/catalog-tools@0.1.0` или используйте pnpm, как в примере ниже. При первом подключении скопируйте пример профиля, выберите операции и передайте путь к реестру модулей при запуске. Файл `registry.mjs` связывает YAML с уже установленным кодом.
+**У оператора.** В проекте с установленным CLI Toolring установите опубликованную версию обычной командой `npm install @company/catalog-tools@0.1.0` или используйте pnpm, как в примере ниже. Скопируйте профиль в проект и выберите нужные операции. Toolring ищет пакет относительно каталога YAML.
 
 ```sh
 pnpm add @company/catalog-tools@0.1.0
 pkg=./node_modules/@company/catalog-tools
 cp "$pkg/profile.yaml" ./tools.yaml
-pnpm exec toolring validate ./tools.yaml --registry "$pkg/registry.mjs"
-pnpm exec toolring serve ./tools.yaml --registry "$pkg/registry.mjs"
+pnpm exec toolring validate ./tools.yaml
+pnpm exec toolring serve ./tools.yaml
 ```
 
 `serve` работает по stdio. Чтобы клиент сам запускал сервер, укажите в его конфигурации команду и аргументы. Замените `/opt/company/mcp` на абсолютный путь к проекту оператора и убедитесь, что клиент может запустить `node`.
@@ -226,9 +218,7 @@ pnpm exec toolring serve ./tools.yaml --registry "$pkg/registry.mjs"
       "args": [
         "/opt/company/mcp/node_modules/@sudohackin/toolring-mcp/dist/index.js",
         "serve",
-        "/opt/company/mcp/tools.yaml",
-        "--registry",
-        "/opt/company/mcp/node_modules/@company/catalog-tools/registry.mjs"
+        "/opt/company/mcp/tools.yaml"
       ]
     }
   }
@@ -241,15 +231,16 @@ pnpm exec toolring serve ./tools.yaml --registry "$pkg/registry.mjs"
 
 ## Несколько модулей и отдельный репозиторий
 
-Для нескольких модулей сделайте один `registry.mjs` в проекте оператора рядом с его `package.json`. Например, если там установлены каталог и PostgreSQL, реестр выглядит так:
+Каждому модулю задайте свой псевдоним в `modules`. Относительные пути отсчитываются от каталога YAML. npm-пакет можно установить в проекте или глобально через `npm install -g`. Toolring ищет пакет от каталога YAML, затем в каталоге `npm root -g`. Для обоих способов установки в YAML указывается одно и то же имя пакета.
 
-```js
-export default {
-  catalog: () => import("@company/catalog-tools"),
-  postgres: () => import("@sudohackin/toolring-postgres"),
-};
+```yaml
+modules:
+  catalog: "@company/catalog-tools"
+  postgres: "@sudohackin/toolring-postgres"
+  reports: ./tools/reports.mjs
+  audit: /opt/company/tools/audit.js
 ```
 
-Передайте `--registry /opt/company/mcp/registry.mjs` и объедините нужные подключения и записи `tools` в одном профиле. Псевдонимы задаются в `snake_case` и должны быть уникальны. Имена `text` и `json` заняты встроенными модулями. Относительный путь к `--registry` отсчитывается от рабочего каталога процесса, а импорты пакетов — от файла реестра.
+Имена `text` и `json` заняты встроенными модулями. Чтобы включить только часть объявленных и встроенных модулей, задайте `enabled-modules`.
 
 Корпоративный модуль можно вести и в отдельном Git-репозитории. Скопируйте туда файлы пакета и `tsconfig.json`, а в `devDependencies` замените `workspace:*` на совместимую версию Toolring из внутреннего npm-реестра или на `file:./vendor/sudohackin-toolring-mcp-0.9.2.tgz` с собранным CLI. Запускайте `pnpm install` и `pnpm build` из корня этого пакета. Для выпуска новой версии выполните там же `pnpm publish` с настроенным корпоративным scope. Оператор устанавливает пакет по имени и версии, как в шаге 5.

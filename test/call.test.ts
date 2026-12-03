@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -106,4 +107,99 @@ test("call resolves sequences, connections and externally registered module call
   const registered = call("examples/preloaded.yaml", "service_status", "service=api", "--registry", "examples/registry.mjs");
   assert.equal(registered.status, 0, registered.stderr);
   assert.equal(registered.stdout.trim(), "api: ready");
+});
+
+test("inspect warns about dormant rules and direct CLI calls enforce enabled modules and policies", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "toolring-modules-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, "toolring.yaml");
+  const profile = {
+    "enabled-modules": ["services"],
+    "allow-unpublished-tools": true,
+    modules: { services: path.join(root, "examples/tools/demo-service.mjs") },
+    connections: { read: { module: "services", url: "https://demo.example", tokenEnv: "TOOLRING_DEMO_TOKEN" } },
+    "call-policy": { default: "deny", rules: [
+      { call: "services.status", connection: "read", action: "allow", when: { service: "api" } },
+      { call: "postgres.*", action: "allow" },
+    ] },
+    "bash-policy": { rules: [{ command: "postgres.describe_objects", action: "allow" }] },
+    tools: [],
+  };
+  writeFileSync(config, JSON.stringify(profile));
+  const inspect = spawnSync(process.execPath, [cli, "inspect", config], { encoding: "utf8" });
+  assert.equal(inspect.status, 0, inspect.stderr);
+  assert.equal(inspect.stdout, "");
+  assert.match(inspect.stderr, /warning: call-policy.rules\[1\].*postgres/);
+  assert.match(inspect.stderr, /warning: bash-policy.rules\[0\].*postgres.describe_objects/);
+  const allowed = call(config, "services.status", "--connection", "read", "service=api");
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(JSON.parse(allowed.stdout).endpoint, "https://demo.example");
+  for (const [message, ...args] of [
+    [/policy denied/, "services.status", "--connection=read", '{"service":"other"}'],
+    [/policy denied/, "services.status", "service=api"],
+    [/not enabled/, "postgres.describe_objects"],
+    [/not enabled/, "json.format", "text={}"],
+  ] as const) {
+    const denied = call(config, ...args);
+    assert.equal(denied.status, 1);
+    assert.equal(denied.stdout, "");
+    assert.match(denied.stderr, message);
+  }
+  writeFileSync(config, JSON.stringify({ ...profile, "allow-unpublished-tools": false }));
+  assert.match(call(config, "services.status", "--connection", "read", "service=api").stderr, /allow-unpublished-tools/);
+});
+
+test("call streams exact bytes before the producer finishes and cancels on a closed pipe", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "toolring-call-stream-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, "tools.yaml");
+  writeFileSync(config, JSON.stringify({ tools: [{
+    name: "logs", description: "Stream logs", handler: "./logs.mjs", params: [{ name: "mode" }],
+  }] }));
+  writeFileSync(path.join(dir, "logs.mjs"), `
+    import { once } from "node:events";
+    import { writeFileSync } from "node:fs";
+    export default async function* ({mode}, {signal}) {
+      if (mode === "empty") return;
+      try {
+        yield "ready\\n";
+        if (mode === "fail") throw new Error("lost source");
+        await once(process.stdin, "data", {signal});
+        do {
+          yield new Uint8Array(300 * 1024).fill(255);
+        } while (mode === "tail");
+      } finally {
+        if (signal.aborted) writeFileSync(new URL("./cancelled", import.meta.url), "yes");
+      }
+    }
+  `);
+  for (const mode of ["finite", "tail"]) {
+    const child = spawn(process.execPath, [cli, "call", config, "logs", `mode=${mode}`], { timeout: 5000 });
+    t.after(() => child.kill());
+    const done = once(child, "close");
+    const chunks: Buffer[] = [];
+    const diagnostics: Buffer[] = [];
+    child.stderr.on("data", chunk => diagnostics.push(chunk));
+    child.stdout.on("data", chunk => {
+      chunks.push(chunk);
+      if (chunks.length === 1) {
+        if (mode === "tail") child.stdout.destroy();
+        child.stdin.end("continue");
+      }
+    });
+    const [code] = await done;
+    assert.equal(code, 0, Buffer.concat(diagnostics).toString());
+    assert.equal(Buffer.concat(diagnostics).length, 0);
+    assert.deepEqual(Buffer.concat(chunks), mode === "finite"
+      ? Buffer.concat([Buffer.from("ready\n"), Buffer.alloc(300 * 1024, 255)])
+      : Buffer.from("ready\n"));
+  }
+  assert.equal(readFileSync(path.join(dir, "cancelled"), "utf8"), "yes");
+  const empty = call(config, "logs", "mode=empty");
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.stdout, "");
+  const failed = call(config, "logs", "mode=fail");
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, "ready\n");
+  assert.match(failed.stderr, /lost source/);
 });

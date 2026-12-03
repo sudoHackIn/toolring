@@ -25,7 +25,9 @@ export async function* logs(_: object, { signal }: ToolContext): ToolOutputStrea
 
 Publish the operation as `jenkins_logs_tail` and allow the two stages in the profile. The agent calls `run_bash` with `{"script":"jenkins_logs_tail | grep ERROR"}`. The external process reads chunks during production. Its stdin applies backpressure. Returning signals EOF. Throwing fails the pipeline, and a closed reader or cancelled call aborts `signal`. Pass the signal to blocking I/O and release resources in `finally`.
 
-The runner prechecks every stage before streaming starts and checks dynamic arguments when they resolve. A live consumer may already have processed bytes if the producer later fails. `@stdin`, JSON tool arguments and `--field` need a complete value. These boundaries buffer up to 256 KiB. An ordinary direct tool call collects a stream into a UTF-8 text result with the same buffer limit and usual display truncation. A Bash group has a 30-second timeout and a 256 KiB combined stdout/stderr limit. The agent receives the final `run_bash` result when the pipeline ends.
+The runner prechecks every stage before streaming starts and checks dynamic arguments when they resolve. A live consumer may already have processed bytes if the producer later fails. `@stdin`, JSON tool arguments and `--field` need a complete value. These boundaries buffer up to 256 KiB. An ordinary direct MCP tool call collects a stream into a UTF-8 text result with the same buffer limit and usual display truncation. A Bash group has a 30-second timeout and a 256 KiB combined stdout/stderr limit. The agent receives the final `run_bash` result when the pipeline ends.
+
+From a terminal, `toolring call jenkins_logs_tail | grep ERROR` streams handler bytes directly to the shell pipe. If the generator throws after yielding data, the reader keeps the bytes already written and `toolring call` reports the error on stderr with exit status 1. Enable Bash's `set -o pipefail` to propagate a producer failure through the pipeline.
 
 ## Implement stdout v1 over MCP
 

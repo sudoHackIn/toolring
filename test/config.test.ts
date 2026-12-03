@@ -115,3 +115,14 @@ test("allow-unpublished-tools accepts only a YAML boolean", () => {
     assert.throws(() => parseConfig(`allow-unpublished-tools: ${value}\ntools: []`), /allow-unpublished-tools/);
   }
 });
+
+test("enabled-modules must resolve, including references from tools, steps and connections", () => {
+  assert.throws(() => parseConfig("enabled-modules: [missing]\ntools: []"), /enabled-modules.*unknown module alias "missing"/);
+  for (const tool of [{ call: "json.format" }, { steps: [{ call: "json.format" }] }]) {
+    assert.throws(() => parseConfig(JSON.stringify({
+      "enabled-modules": ["text"], tools: [{ name: "format", description: "Format", ...tool }],
+    })), /Tool "format".*module "json" is not enabled/);
+  }
+  assert.throws(() => parseConfig("enabled-modules: []\nconnections: {db: {module: json}}\ntools: []"),
+    /connections.db.module.*not enabled/);
+});

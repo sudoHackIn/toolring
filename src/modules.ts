@@ -1,9 +1,21 @@
+import type { ToolringConfig } from "./config.js";
+import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { builtinModules as nodeBuiltins } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { resolve as resolveImport } from "import-meta-resolve";
 
 export type ModuleLoader = () => Promise<Record<string, unknown>>;
 export type ModuleRegistry = ReadonlyMap<string, ModuleLoader>;
 export const moduleAliasPattern = /^[a-z][a-z0-9_]*$/;
+
+/** Bare .mjs names have always denoted files relative to the profile. */
+export function isModulePackage(source: string): boolean {
+  return !source.endsWith(".mjs") && /^(?:@[a-z0-9_~-][a-z0-9._~-]*\/)?[a-z0-9_~-][a-z0-9._~-]*$/i.test(source)
+    && !nodeBuiltins.includes(source);
+}
 
 export const builtinModules: ModuleRegistry = new Map<string, ModuleLoader>([
   ["text", () => import("./modules/text.js")],
@@ -19,18 +31,64 @@ export function fileModuleLoader(filename: string): ModuleLoader {
   return () => import(url);
 }
 
-export function resolveModuleLoader(
-  alias: string,
-  configDir: string,
-  localModules: Record<string, string> | undefined,
-  registry: ModuleRegistry,
-): ModuleLoader {
-  const load = registry.get(alias);
-  if (load) return load;
-  if (localModules && Object.hasOwn(localModules, alias)) {
-    return fileModuleLoader(path.resolve(configDir, localModules[alias]));
+const execFileAsync = promisify(execFile);
+let globalNpmRoot: Promise<string> | undefined;
+
+async function readGlobalNpmRoot(): Promise<string> {
+  // npm is a .cmd launcher on Windows. Only the fixed npm command goes through cmd.exe.
+  const windows = process.platform === "win32";
+  const { stdout } = await execFileAsync(windows ? "cmd.exe" : "npm", windows
+    ? ["/d", "/c", "npm root -g"] : ["root", "-g"], {
+    cwd: path.dirname(process.execPath), windowsHide: true, timeout: 10_000,
+  });
+  const root = stdout.trim();
+  if (!path.isAbsolute(root)) throw new Error("npm root -g did not return an absolute path.");
+  return root;
+}
+
+async function resolveProfilePackage(source: string, configDir: string): Promise<string> {
+  const parent = pathToFileURL(path.join(configDir, "toolring.yaml")).href;
+  try {
+    return resolveImport(source, parent);
+  } catch (error) {
+    // A missing entry point in an installed package also has ERR_MODULE_NOT_FOUND.
+    // Fall back only if the resolver could not find the requested package itself.
+    if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND"
+      || !error.message.startsWith(`Cannot find package '${source}' imported from `)) throw error;
   }
-  throw new Error(`Unknown module alias "${alias}".`);
+  globalNpmRoot ??= readGlobalNpmRoot().catch(error => {
+    globalNpmRoot = undefined;
+    throw error;
+  });
+  let root: string;
+  try {
+    root = await globalNpmRoot;
+  } catch (error) {
+    throw new Error(`Cannot find package "${source}" from ${configDir}. Could not determine the global npm directory: ${error instanceof Error ? error.message : error}`, { cause: error });
+  }
+  if (!statSync(path.join(root, source), { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Cannot find package "${source}" from ${configDir} or in the global npm directory ${root}.`);
+  }
+  return resolveImport(source, pathToFileURL(path.join(path.dirname(root), "toolring.yaml")).href);
+}
+
+type ModuleProfile = Pick<ToolringConfig, "modules" | "enabled-modules">;
+
+export function moduleAvailabilityError(alias: string, cfg: ModuleProfile, registry: ModuleRegistry): string | undefined {
+  if (cfg["enabled-modules"] && !cfg["enabled-modules"].includes(alias)) return `module "${alias}" is not enabled in this profile`;
+  if (!registry.has(alias) && !Object.hasOwn(cfg.modules ?? {}, alias)) return `unknown module alias "${alias}"`;
+}
+
+export function resolveModuleLoader(
+  alias: string, configDir: string, cfg: ModuleProfile, registry: ModuleRegistry,
+): ModuleLoader {
+  const problem = moduleAvailabilityError(alias, cfg, registry);
+  if (problem) throw new Error(problem);
+  const registered = registry.get(alias);
+  if (registered) return registered;
+  const source = cfg.modules![alias];
+  if (!isModulePackage(source)) return fileModuleLoader(path.resolve(configDir, source));
+  return async () => import(await resolveProfilePackage(source, configDir));
 }
 
 /** Load an operator-provided registry alongside the built-in modules. */

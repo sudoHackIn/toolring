@@ -144,7 +144,7 @@ test("invalid policy fields and bindings fail configuration validation", () => {
     { action: "prompt" }, { action: "allow", typo: true }, { action: "deny", connection: "missing" },
     { action: "allow", "allowed-args": [], when: { text: "x" } },
     { action: "allow", when: { ["__proto__"]: "required" } },
-    ...["*", "*.*", "text.norm*", "text.*.sub", "missing.*"].map(call => ({ call, action: "allow" })),
+    ...["*", "*.*", "text.norm*", "text.*.sub"].map(call => ({ call, action: "allow" })),
     { call: "text.*", action: "allow", connection: "missing" },
   ]) {
     assert.throws(() => parseConfig(JSON.stringify({

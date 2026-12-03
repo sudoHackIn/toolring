@@ -83,7 +83,7 @@ export function buildInputSchema(spec: ToolSpec): JsonSchema {
   return { type: "object", properties, required };
 }
 
-export function parseInput(spec: ToolSpec, tokens: string[]): unknown {
+export function parseInput(spec: ToolSpec | undefined, tokens: string[]): unknown {
   if (tokens[0]?.trimStart().startsWith("{")) {
     if (tokens.length !== 1) throw new Error("Pass one JSON object or a list of name=value arguments.");
     try {
@@ -99,10 +99,10 @@ export function parseInput(spec: ToolSpec, tokens: string[]): unknown {
     if (equals < 1) throw new Error("Expected a name=value argument or one quoted JSON object.");
     const key = token.slice(0, equals);
     const value = token.slice(equals + 1);
-    const param = spec.params.find(p => p.name === key);
-    if (!param) throw new Error(`Unknown parameter "${key}" for tool "${spec.name}".`);
+    const param = spec?.params.find(p => p.name === key);
+    if (spec && !param) throw new Error(`Unknown parameter "${key}" for tool "${spec.name}".`);
     if (Object.hasOwn(values, key)) throw new Error(`Parameter "${key}" was supplied twice.`);
-    switch (param.type) {
+    switch (param?.type ?? "string") {
       case "string[]":
         try {
           values[key] = JSON.parse(value);

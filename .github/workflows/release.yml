@@ -44,7 +44,7 @@ jobs:
           mkdir "$packages"
           npm pack --ignore-scripts --pack-destination "$packages"
           pnpm --filter @sudohackin/toolring-postgres pack --pack-destination "$packages"
-          npm install --prefix "$RUNNER_TEMP/smoke" "$packages"/toolring-mcp-*.tgz "$packages"/sudohackin-toolring-postgres-*.tgz
+          npm install --prefix "$RUNNER_TEMP/smoke" "$packages"/sudohackin-toolring-mcp-*.tgz "$packages"/sudohackin-toolring-postgres-*.tgz
           installed="$RUNNER_TEMP/smoke/node_modules"
           cli="$installed/.bin/toolring"
           version=$(node -p "require('./package.json').version")
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tarball: [toolring-mcp, sudohackin-toolring-postgres]
+        tarball: [sudohackin-toolring-mcp, sudohackin-toolring-postgres]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -106,6 +106,6 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            toolring-mcp-*.tgz
+            sudohackin-toolring-mcp-*.tgz
             sudohackin-toolring-postgres-*.tgz
           fail_on_unmatched_files: true

@@ -5,7 +5,7 @@
 Return an async iterable of strings or `Uint8Array` chunks from a named module operation or a default handler. Each string is encoded as UTF-8. Bytes pass through unchanged. Supply line endings when producing lines. This example tails a log endpoint supplied by the deployment.
 
 ```ts
-import type { ToolContext, ToolOutputStream } from "toolring-mcp/module";
+import type { ToolContext, ToolOutputStream } from "@sudohackin/toolring-mcp/module";
 
 export async function* logs(_: object, { signal }: ToolContext): ToolOutputStream {
   const response = await fetch(process.env.BUILD_LOG_URL!, { signal });

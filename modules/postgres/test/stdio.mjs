@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-const cli = createRequire(import.meta.url).resolve("toolring-mcp/dist/index.js");
+const cli = createRequire(import.meta.url).resolve("@sudohackin/toolring-mcp/dist/index.js");
 const file = name => fileURLToPath(new URL("../" + name, import.meta.url));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 
 test("aliases share a pool within a profile and keep separate PostgreSQL settings", async () => {
-  const { prepareConnections } = await import("toolring-mcp/dist/connections.js");
+  const { prepareConnections } = await import("@sudohackin/toolring-mcp/dist/connections.js");
   const registry = new Map([["postgres", () => import("../dist/index.js")]]);
   const base = { module: "postgres", host: "localhost", username: "writer", password: "fixture" };
   const cfg = { tools: [], connections: {

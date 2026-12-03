@@ -35,7 +35,7 @@ import { stdoutExtension, type ConnectionContext, type ToolContext } from "./mod
 export { prefixedName } from "./config.js";
 
 const require = createRequire(import.meta.url);
-export const packageVersion: string = require("toolring-mcp/package.json").version;
+export const packageVersion: string = require("@sudohackin/toolring-mcp/package.json").version;
 
 /** Render an execution result as the text block the agent will read. */
 function renderResult(spec: CommandToolSpec, res: import("./executor.js").ExecResult, pipeOutput?: boolean): CallToolResult {
@@ -352,7 +352,7 @@ class ConfiguredServer extends McpServer {
   private updatingTools = false;
 
   constructor({ configPath, registryPath }: CreateServerOptions) {
-    const guide = require.resolve("toolring-mcp/AGENT-INSTRUCTIONS.ru.md");
+    const guide = require.resolve("@sudohackin/toolring-mcp/AGENT-INSTRUCTIONS.ru.md");
     const instructions = [readFileSync(guide, "utf8").trimEnd()];
     if (configPath) instructions.push(`Активный YAML на сервере: ${JSON.stringify(configPath)}`);
     if (registryPath) instructions.push(`Файл --registry на сервере: ${JSON.stringify(path.resolve(registryPath))}`);

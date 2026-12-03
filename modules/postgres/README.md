@@ -14,7 +14,7 @@ Install the CLI and PostgreSQL module at the same release version. Set
 for the role that should perform the operations.
 
 ```sh
-npm install toolring-mcp @sudohackin/toolring-postgres
+npm install @sudohackin/toolring-mcp @sudohackin/toolring-postgres
 module_dir=./node_modules/@sudohackin/toolring-postgres
 cp "$module_dir/profile.yaml" postgres.yaml
 npx toolring validate postgres.yaml --registry "$module_dir/registry.mjs"

@@ -1,4 +1,10 @@
-# toolring-mcp
+# @sudohackin/toolring-mcp
+
+## 0.9.2
+
+### Patch Changes
+
+- Install the CLI as `@sudohackin/toolring-mcp` alongside `@sudohackin/toolring-postgres`. The executable is still named `toolring`.
 
 ## 0.9.1
 

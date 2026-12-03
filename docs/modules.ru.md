@@ -27,7 +27,7 @@
   "dependencies": { "zod": "^3.25.0" },
   "devDependencies": {
     "@sudohackin/toolring-catalog-gen": "workspace:*",
-    "toolring-mcp": "workspace:*",
+    "@sudohackin/toolring-mcp": "workspace:*",
     "typescript": "^5.8.0"
   }
 }
@@ -45,7 +45,7 @@ cp modules/postgres/tsconfig.json modules/catalog/tsconfig.json
 
 ```ts
 import { z } from "zod";
-import type { ConnectionContext, ConnectionDefinition } from "toolring-mcp/module";
+import type { ConnectionContext, ConnectionDefinition } from "@sudohackin/toolring-mcp/module";
 
 const settings = z.object({
   owners: z.record(z.string().min(1)),
@@ -224,7 +224,7 @@ pnpm exec toolring serve ./tools.yaml --registry "$pkg/registry.mjs"
     "company": {
       "command": "node",
       "args": [
-        "/opt/company/mcp/node_modules/toolring-mcp/dist/index.js",
+        "/opt/company/mcp/node_modules/@sudohackin/toolring-mcp/dist/index.js",
         "serve",
         "/opt/company/mcp/tools.yaml",
         "--registry",
@@ -252,4 +252,4 @@ export default {
 
 Передайте `--registry /opt/company/mcp/registry.mjs` и объедините нужные подключения и записи `tools` в одном профиле. Псевдонимы задаются в `snake_case` и должны быть уникальны. Имена `text` и `json` заняты встроенными модулями. Относительный путь к `--registry` отсчитывается от рабочего каталога процесса, а импорты пакетов — от файла реестра.
 
-Корпоративный модуль можно вести и в отдельном Git-репозитории. Скопируйте туда файлы пакета и `tsconfig.json`, а в `devDependencies` замените `workspace:*` на совместимую версию Toolring из внутреннего npm-реестра или на `file:./vendor/toolring-mcp-0.4.0.tgz` с собранным CLI. Запускайте `pnpm install` и `pnpm build` из корня этого пакета. Для выпуска новой версии выполните там же `pnpm publish` с настроенным корпоративным scope. Оператор устанавливает пакет по имени и версии, как в шаге 5.
+Корпоративный модуль можно вести и в отдельном Git-репозитории. Скопируйте туда файлы пакета и `tsconfig.json`, а в `devDependencies` замените `workspace:*` на совместимую версию Toolring из внутреннего npm-реестра или на `file:./vendor/sudohackin-toolring-mcp-0.9.2.tgz` с собранным CLI. Запускайте `pnpm install` и `pnpm build` из корня этого пакета. Для выпуска новой версии выполните там же `pnpm publish` с настроенным корпоративным scope. Оператор устанавливает пакет по имени и версии, как в шаге 5.

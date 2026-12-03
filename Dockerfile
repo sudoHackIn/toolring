@@ -19,7 +19,7 @@ COPY examples/dsh-demo.yaml /config/tools.yaml
 
 # Smoke test: pull and run the package once at build time to fail fast
 # if the registry or the package is broken.
-RUN npx -y toolring-mcp@latest validate /config/tools.yaml
+RUN npx -y @sudohackin/toolring-mcp@latest validate /config/tools.yaml
 
 # MCP stdio server. Glama connects over stdin/stdout.
-ENTRYPOINT ["npx", "-y", "toolring-mcp@latest", "serve", "/config/tools.yaml"]
+ENTRYPOINT ["npx", "-y", "@sudohackin/toolring-mcp@latest", "serve", "/config/tools.yaml"]

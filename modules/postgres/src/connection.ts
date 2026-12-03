@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import pgConnectionString from "pg-connection-string";
 import { z } from "zod";
-import type { ConnectionContext, ConnectionDefinition } from "toolring-mcp/module";
+import type { ConnectionContext, ConnectionDefinition } from "@sudohackin/toolring-mcp/module";
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected an environment variable name");
 const timeoutMs = z.number().int().min(0).max(2_147_483_647);

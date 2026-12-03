@@ -20,7 +20,7 @@ startCommand:
       }
       return {
         command: 'npx',
-        args: ['-y', 'toolring-mcp@latest'],
+        args: ['-y', '@sudohackin/toolring-mcp@latest'],
         env
       };
     }

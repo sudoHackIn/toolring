@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-catalog-gen",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Generate toolring operation metadata from TypeScript types and TSDoc at build time",
   "type": "module",
   "license": "MIT",

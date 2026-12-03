@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-postgres",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Native TypeScript operations from Postgres MCP Pro for toolring",
   "type": "module",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@sudohackin/toolring-catalog-gen": "workspace:*",
     "@types/node": "^22.15.0",
-    "toolring-mcp": "workspace:*",
+    "@sudohackin/toolring-mcp": "workspace:*",
     "typescript": "^5.8.0"
   },
   "repository": {

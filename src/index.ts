@@ -160,7 +160,7 @@ async function main(): Promise<void> {
   const { cmd, configPath, rest, dryRun, registryPath } = parseArguments(argv);
   const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
 
-  // No subcommand: run as a server (MCP convention — e.g. `npx toolring-mcp` or
+  // No subcommand: run as a server (MCP convention — e.g. `npx @sudohackin/toolring-mcp` or
   // being spawned directly by a proxy/orchestrator like Glama's mcp-proxy).
   // Config is auto-discovered; with no config found we serve zero tools and
   // explain how to add some, instead of exiting.

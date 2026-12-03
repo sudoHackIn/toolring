@@ -25,7 +25,7 @@ git push -u origin main
 > 把 `<你的用户名>` 替换成真实 GitHub 用户名。
 
 ```markdown
-- [<你的用户名>/toolring](https://github.com/<你的用户名>/toolring) 📇 🏠 🍎 🪟 🐧 - Turn any CLI tool into an MCP server from a single YAML config file. Zero code, no shell (injection-proof argv), bounded execution (timeout + output cap), dry-run mode for safe review. `npx toolring-mcp serve tools.yaml`
+- [<你的用户名>/toolring](https://github.com/<你的用户名>/toolring) 📇 🏠 🍎 🪟 🐧 - Turn any CLI tool into an MCP server from a single YAML config file. Zero code, no shell (injection-proof argv), bounded execution (timeout + output cap), dry-run mode for safe review. `npx @sudohackin/toolring-mcp serve tools.yaml`
 ```
 
 图标含义（与列表 Legend 一致）：📇 TypeScript / 🏠 本地服务 / 🍎🪟🐧 跨平台。
@@ -57,7 +57,7 @@ config file — zero code. Key properties:
 - Typed params (string/number/boolean/enum), flag/positional/equals-form
   rendering, JSON output passthrough, 25 unit tests + E2E MCP protocol tests.
 
-Install: `npx toolring-mcp serve tools.yaml`
+Install: `npx @sudohackin/toolring-mcp serve tools.yaml`
 
 ## Checklist
 
@@ -102,8 +102,8 @@ sudo chown -R $(whoami) ~/.npm
 ## 发布后自查
 
 ```bash
-npx toolring-mcp validate examples/ffmpeg.yaml   # 应输出 ✓ valid — 3 tool(s)
-npm view toolring-mcp version                     # 应输出 0.1.0
+npx @sudohackin/toolring-mcp validate examples/ffmpeg.yaml   # 应输出 ✓ valid — 3 tool(s)
+npm view @sudohackin/toolring-mcp version                     # 应输出 0.1.0
 ```
 
 ## 其他流量入口（发布后顺手做）

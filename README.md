@@ -20,7 +20,7 @@ tools:
 ```
 
 ```bash
-npx toolring-mcp serve ./ffmpeg.yaml
+npx @sudohackin/toolring-mcp serve ./ffmpeg.yaml
 ```
 
 That's it — your agent now has a `ffmpeg_probe` tool it can call with a
@@ -39,7 +39,7 @@ The YAML selects the tools clients can call through this MCP server.
 The server sends the [agent instructions (RU)](AGENT-INSTRUCTIONS.ru.md) to MCP
 clients during initialization, along with the active profile and external registry
 paths when available. Clients with their own project-instructions mechanism can
-also reference the copy shipped in the installed toolring-mcp package.
+also reference the copy shipped in the installed @sudohackin/toolring-mcp package.
 
 Toolring builds on [config2mcp](https://github.com/linwanwanwa/config2mcp), distributed under the [MIT license](LICENSE).
 
@@ -64,10 +64,10 @@ To run or install the published package from npm:
 
 ```bash
 # Use directly (recommended)
-npx toolring-mcp serve ./my-tools.yaml
+npx @sudohackin/toolring-mcp serve ./my-tools.yaml
 
 # Or install globally
-npm install -g toolring-mcp
+npm install -g @sudohackin/toolring-mcp
 ```
 
 Requires Node 18+.
@@ -117,10 +117,10 @@ tools:
 EOF
 
 # 2. Check what the agent will see
-npx toolring-mcp inspect ./echo.yaml
+npx @sudohackin/toolring-mcp inspect ./echo.yaml
 
 # 3. Validate
-npx toolring-mcp validate ./echo.yaml
+npx @sudohackin/toolring-mcp validate ./echo.yaml
 ```
 
 ### Reload tools while the server is running
@@ -175,9 +175,9 @@ Install the MCP server "toolring" for me. Steps:
 1. Create a tools config file at ~/.toolring/tools.yaml that exposes these CLI tools: <list your commands here, e.g. ffmpeg for media conversion, git for repo status>
 2. For each tool write: name (snake_case), a one-line description, the command, its args, and typed params (flag / positional / boolean with trueFlag).
 3. Config format reference: https://github.com/sudoHackIn/toolring#config-reference — only commands declared in the YAML are reachable (allow-list), keep it read-only if unsure.
-4. Validate with: npx -y toolring-mcp validate ~/.toolring/tools.yaml
+4. Validate with: npx -y @sudohackin/toolring-mcp validate ~/.toolring/tools.yaml
 5. Register the server with your own MCP client config as:
-   npx -y toolring-mcp serve ~/.toolring/tools.yaml
+   npx -y @sudohackin/toolring-mcp serve ~/.toolring/tools.yaml
 6. Tell me which tools got registered and how to test one.
 ```
 
@@ -190,7 +190,7 @@ Add to `claude_desktop_config.json`:
   "mcpServers": {
     "my-cli-tools": {
       "command": "npx",
-      "args": ["-y", "toolring-mcp", "serve", "/absolute/path/to/echo.yaml"]
+      "args": ["-y", "@sudohackin/toolring-mcp", "serve", "/absolute/path/to/echo.yaml"]
     }
   }
 }
@@ -232,7 +232,7 @@ Node.js operations can return an async iterable to stream bytes into a Bash pipe
 Node.js handlers and named module functions receive `reportProgress` in their
 second argument. A function bound to a connection receives the client in
 that same context. TypeScript modules can import `ToolContext`,
-`ConnectionContext`, and `ToolProgress` as types from `toolring-mcp/module`.
+`ConnectionContext`, and `ToolProgress` as types from `@sudohackin/toolring-mcp/module`.
 Use the usual YAML tool definition. In the module, call `await reportProgress(...)`
 at the points you want the caller to see, such as after each batch of records.
 An ordinary `await` just waits for the underlying operation.
@@ -450,7 +450,7 @@ permissions.
 ### Install a shared registry
 
 A separate npm package can supply modules for several profiles. Install the
-registry package alongside `toolring-mcp`, with the operation packages listed in
+registry package alongside `@sudohackin/toolring-mcp`, with the operation packages listed in
 the registry package's `dependencies`. Include a file such as `registry.mjs`
 in the registry package:
 
@@ -464,7 +464,7 @@ export default {
 Set `--registry` once in the MCP server's launch arguments:
 
 ```bash
-npx toolring-mcp serve ./profile.yaml --registry ./node_modules/@company/mcp-modules/registry.mjs
+npx @sudohackin/toolring-mcp serve ./profile.yaml --registry ./node_modules/@company/mcp-modules/registry.mjs
 ```
 
 The profile can use `call: jenkins.buildStatus` directly in a tool entry with
@@ -492,7 +492,7 @@ Zod schemas do. It receives the settings under the connection alias, with
 the `module` selector removed. `connect` receives the validated settings,
 including any defaults applied by the schema. For TypeScript modules, import
 `ConnectionDefinition<Settings, Client>` and `ConnectionContext<Client>` as
-types from `toolring-mcp/module`.
+types from `@sudohackin/toolring-mcp/module`.
 
 ```yaml
 connections:
@@ -553,7 +553,7 @@ For a TypeScript package, use `ConnectionDefinition` to check the schema and
 factory together. Ship the compiled ES module as the package's export.
 
 ```ts
-import type { ConnectionContext, ConnectionDefinition } from "toolring-mcp/module";
+import type { ConnectionContext, ConnectionDefinition } from "@sudohackin/toolring-mcp/module";
 import type { z } from "zod";
 
 // schema is your Zod schema. ServiceClient is the client your factory creates.
@@ -903,7 +903,7 @@ selectable arguments, as in the unit selector below.
 - [examples/git.yaml](examples/git.yaml) — a read-only git window
 
 ```bash
-npx toolring-mcp inspect examples/ffmpeg.yaml
+npx @sudohackin/toolring-mcp inspect examples/ffmpeg.yaml
 ```
 
 ## Development
@@ -933,8 +933,8 @@ generator, and PostgreSQL module share one version; the command also updates
 the MCP bundle manifest and writes each package's changelog.
 
 Commit the version changes on `main` and push the matching tag (for example,
-`git tag v0.9.1 && git push origin v0.9.1`). The tag workflow publishes
-`toolring-mcp` and `@sudohackin/toolring-postgres` to npm using OIDC and
+`git tag v0.9.2 && git push origin v0.9.2`). The tag workflow publishes
+`@sudohackin/toolring-mcp` and `@sudohackin/toolring-postgres` to npm using OIDC and
 attaches both tested tarballs to the GitHub Release. Configure the npm trusted
 publisher for each package with repository `sudoHackIn/toolring` and workflow
 `release.yml`. If one publish job fails, rerun failed jobs to retry that package. Stable versions receive the `latest` dist-tag and prereleases

@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-k8s",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Typed Kubernetes API operations for Toolring",
   "type": "module",
   "license": "MIT",

@@ -1,5 +1,12 @@
 # @sudohackin/toolring-mcp
 
+## 0.11.0
+
+### Minor Changes
+
+- 08fc2d1: Serve MCP over Streamable HTTP using `toolring serve --transport http`. Configure the listener with `--host` and `--port`. Concurrent sessions share the active Toolring profile.
+- 08fc2d1: Connect Streamable HTTP and stdio MCP servers through named profile entries. Discover and call their tools through the existing unpublished caller, CLI, and Bash pipeline policies.
+
 ## 0.10.0
 
 ### Minor Changes

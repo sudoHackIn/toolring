@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-mcp",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Expose CLI commands and Node.js handlers as MCP tools and control their use in Bash pipelines with YAML policies.",
   "type": "module",
   "bin": {

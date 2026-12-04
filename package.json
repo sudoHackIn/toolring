@@ -9,6 +9,7 @@
   "main": "dist/index.js",
   "exports": {
     ".": "./dist/index.js",
+    "./client": "./dist/call.js",
     "./module": "./dist/module-contract.js",
     "./*": "./*"
   },
@@ -29,7 +30,7 @@
   "scripts": {
     "build": "pnpm run build:core && pnpm --filter \"./packages/*\" --filter \"./modules/*\" run build",
     "build:test": "tsc -p tsconfig.test.json",
-    "test": "node scripts/run-tests.mjs && pnpm --filter @sudohackin/toolring-catalog-gen test",
+    "test": "node scripts/run-tests.mjs && pnpm --filter @sudohackin/toolring-catalog-gen test && pnpm --filter @sudohackin/toolring-postgres test",
     "prepack": "pnpm run build:core",
     "build:core": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/default-tools.yaml', 'dist/default-tools.yaml')\"",
     "version:packages": "changeset version && node scripts/sync-manifest-version.mjs"

@@ -45,17 +45,17 @@ export function moduleAction(policy: Policy, call: ModuleCall, args: Record<stri
 
 /** Decide the whole request before any step opens a connection or executes. */
 export async function authorizeCalls(
-  policy: Policy, calls: readonly ModuleCall[], args: Record<string, unknown>,
-  confirm: (invocation: Record<string, unknown>) => Promise<void>, dryRun?: boolean,
+  policy: Policy | undefined, calls: readonly ModuleCall[], args: Record<string, unknown>,
+  confirm: (invocation: Record<string, unknown>) => Promise<void>, dryRun?: boolean, reasons: string[] = [],
 ): Promise<void> {
-  let needsConfirmation = false;
+  let needsConfirmation = reasons.length > 0;
   for (const call of calls) {
-    const action = moduleAction(policy, call, args);
+    const action = policy ? moduleAction(policy, call, args) : "allow";
     if (action === "deny") throw new Error(`Call policy denied ${call.call} with these arguments and connection.`);
     if (action === "confirm") needsConfirmation = true;
   }
   if (!needsConfirmation || dryRun) return;
-  await confirm({ calls, args });
+  await confirm({ calls, args, ...(reasons.length && { reasons }) });
 }
 
 export async function confirmInvocation(

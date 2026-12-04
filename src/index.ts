@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { Console } from "node:console";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { buildInputSchema } from "./schema.js";
 import { packageVersion, runStdio } from "./server.js";
 import { callConfiguredTool, streamToStdout } from "./call.js";
 import { builtinModules, loadModuleRegistry, type ModuleRegistry } from "./modules.js";
+import { preparePlanners } from "./command-plan.js";
 import { prepareConnections } from "./connections.js";
 
 function readConfig(path: string, registry: ModuleRegistry) {
@@ -43,9 +44,10 @@ function usage(error?: string): never {
   toolring [-f <file>] inspect               Show the tools that would be exposed
   toolring [-f <file>] call <tool> [name=value ...] [--dry-run]
       Run a published tool or an enabled module.function with allow-unpublished-tools: true.
-      Pass name=value arguments or one quoted JSON object. Use --connection <alias> for a direct module call.
+      Module commands and allowed external commands accept native arguments. Use -- to pass all following arguments verbatim.
+      Published tools accept --name value, declared short aliases, name=value, or one JSON object. Use --connection <alias> for a direct module call.
       Example: toolring -f examples/node.yaml call status service=api details=true
-      -f <file>   use this file instead of $TOOLRING_CONFIG or the nearest toolring.yaml
+      -f <file>   before the tool name, use this file instead of $TOOLRING_CONFIG or the nearest toolring.yaml
                   (search from the current directory up to the Git root, inclusive)
       A positional config file immediately after the command is also supported.
       --dry-run   show what each tool call would run, never execute
@@ -87,30 +89,36 @@ function discoverConfig(bareServer: boolean): string {
 }
 
 function parseArguments(argv: string[]) {
-  const args = argv.values();
+  let i = 0;
   const positional: string[] = [];
+  let commandArgs: string[] = [];
   let registryPath: string | undefined;
   let connection: string | undefined;
   let configPath: string | undefined;
   let dryRun = false;
-  for (const arg of args) {
-    if (arg === "-f") {
+  while (i < argv.length) {
+    const arg = argv[i++];
+    const afterTool = positional[0] === "call" && positional.length >= 2;
+    if (arg === "--") {
+      commandArgs = argv.slice(i);
+      break;
+    } else if (arg === "-f" && !afterTool) {
       if (configPath !== undefined) usage("-f can be specified only once.");
-      configPath = args.next().value;
+      configPath = argv[i++];
       if (!configPath || configPath.startsWith("-")) usage("-f requires a file path.");
     } else if (arg === "--registry" || arg.startsWith("--registry=")) {
       if (registryPath !== undefined) usage("--registry can be specified only once.");
-      registryPath = arg === "--registry" ? args.next().value : arg.slice("--registry=".length);
+      registryPath = arg === "--registry" ? argv[i++] : arg.slice("--registry=".length);
       if (!registryPath || registryPath.startsWith("-")) usage("--registry requires a file path.");
     } else if (arg === "--connection" || arg.startsWith("--connection=")) {
       if (connection !== undefined) usage("--connection can be specified only once.");
-      connection = arg === "--connection" ? args.next().value : arg.slice("--connection=".length);
+      connection = arg === "--connection" ? argv[i++] : arg.slice("--connection=".length);
       if (!connection || connection.startsWith("-")) usage("--connection requires a connection alias.");
     } else if (arg === "--dry-run") {
       dryRun = true;
-    } else if (arg === "--help" || arg === "-h") {
+    } else if (arg === "--help" || (arg === "-h" && !afterTool)) {
       usage();
-    } else if (arg.startsWith("-")) {
+    } else if (arg.startsWith("-") && !afterTool) {
       usage(`Unknown option "${arg}".`);
     } else {
       positional.push(arg);
@@ -118,11 +126,11 @@ function parseArguments(argv: string[]) {
   }
   const [cmd, ...rest] = positional;
   if (cmd && !["serve", "validate", "inspect", "call"].includes(cmd)) usage(`Unknown command "${cmd}".`);
-  // In the legacy "call <file> <tool>" form the second operand is a tool
-  // name. In "call <tool> [input]" it is absent, name=value, or a JSON object.
-  const second = rest[1];
+  // A bare argument after the tool may be a native subcommand, such as kubectl get.
+  const [first, second] = rest;
   const positionalFile = cmd === "call"
-    ? second !== undefined && !second.includes("=") && !second.trimStart().startsWith("{")
+    ? second !== undefined && !second.startsWith("-") && !second.includes("=") && !second.trimStart().startsWith("{")
+      && (/[/\\]|\.(?:ya?ml|json)$/i.test(first) || (configPath === undefined && statSync(first, { throwIfNoEntry: false })?.isFile()))
     : rest.length > 0;
   if (positionalFile) {
     if (configPath !== undefined) usage("Specify the config file only once.");
@@ -134,7 +142,8 @@ function parseArguments(argv: string[]) {
     usage(`${cmd} accepts at most one config file.`);
   }
   if (connection !== undefined && cmd !== "call") usage("--connection is only available for call.");
-  return { cmd, configPath, rest, dryRun, registryPath, connection };
+  if (commandArgs.length && cmd !== "call") usage("Command arguments after -- require call.");
+  return { cmd, configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
 }
 
 async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
@@ -150,8 +159,11 @@ async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
 
 async function readValidatedConfig(configPath: string, registry: ModuleRegistry) {
   const cfg = readConfig(configPath, registry);
-  await withConsoleOnStderr(() => prepareConnections(cfg, { configPath, registry }));
-  return cfg;
+  const planners = await withConsoleOnStderr(async () => {
+    const connections = await prepareConnections(cfg, { configPath, registry });
+    return preparePlanners(cfg, { configPath, registry }, connections);
+  });
+  return { cfg, planners };
 }
 
 async function main(): Promise<void> {
@@ -209,12 +221,12 @@ async function main(): Promise<void> {
       return;
     }
     case "validate": {
-      const cfg = await readValidatedConfig(configPath, registry);
+      const { cfg } = await readValidatedConfig(configPath, registry);
       console.log(`✓ valid — ${cfg.tools.length} tool(s)`);
       return;
     }
     case "inspect": {
-      const cfg = await readValidatedConfig(configPath, registry);
+      const { cfg, planners } = await readValidatedConfig(configPath, registry);
       for (const warning of policyModuleWarnings(cfg, registry)) console.error(`toolring: warning: ${warning}`);
       for (const t of cfg.tools) {
         const name = prefixedName(cfg, t);
@@ -232,9 +244,14 @@ async function main(): Promise<void> {
         for (const [pname, prop] of Object.entries(schema.properties)) {
           const req = schema.required.includes(pname) ? "required" : "optional";
           const type = prop.type === "array" ? "string[]" : prop.type;
+          const aliases = t.params.find(p => p.name === pname)?.aliases?.join(", ");
           const en = prop.enum ? ` enum={${prop.enum.join(",")}}` : "";
-          console.log(`    ${pname}: ${type} (${req})${en}`);
+          console.log(`    ${pname}: ${type} (${req})${en}${aliases ? ` aliases=${aliases}` : ""}`);
         }
+      }
+      for (const [command, owner] of planners.nativeCommands) {
+        const binding = owner.connection ? ` using ${owner.connection}` : "";
+        console.log(`${command} (native argv)  →  ${owner.module ?? "generic"} parser${binding}`);
       }
       return;
     }

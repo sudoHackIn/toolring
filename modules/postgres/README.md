@@ -7,6 +7,38 @@ the tools, descriptions, and parameters to publish in YAML. The package uses
 to inspect SQL. The [upstream implementation](https://github.com/crystaldba/postgres-mcp/tree/507bbf1e5245616f04e4578000388b904b9f63b6/src/postgres_mcp)
 and the [MIT notices](LICENSE) document the source.
 
+## Query from the CLI
+
+The [psql profile](psql.yaml) publishes SELECT on the connection supplied by
+`TOOLRING_POSTGRES_URL`. With both packages installed, copy it to `toolring.yaml`
+and run:
+
+```sh
+toolring call psql -- -c 'SELECT current_database()'
+```
+
+In `run_bash`, use `psql -c 'SELECT current_database()'`. Both entry points
+return the operation's JSON result, for example `{"results":[[{"current_database":"reports"}]]}`.
+The adapter parses one SQL statement and dispatches through the Node.js `pg`
+pool. The system psql executable is unnecessary.
+
+| Statement | Required published operation |
+|---|---|
+| SELECT (including a read-only WITH query) | `postgres.execute_select` |
+| UPDATE | `postgres.execute_update` |
+| INSERT, DELETE, MERGE | `postgres.execute_sql` |
+| Supported table, index, view or sequence DDL | `postgres.execute_ddl` |
+
+The operation must be published on the selected connection. Its tool policy,
+connection access mode, schema restrictions, and database grants apply. With
+multiple PostgreSQL connections, set `command-connections: {psql: reports}`.
+Use `-c` or `--command` exactly once. Optional `-h/--host`, `-p/--port`,
+`-U/--username` and `-d/--dbname` must match values fixed by the connection
+fields or its configured URL. Omit selectors inherited from driver defaults.
+Interactive input, backslash commands, SQL files, connection strings on the
+command line, psql formatting flags, and multi-statement batches are outside
+this adapter's command syntax.
+
 ## Install and connect
 
 Install the CLI and PostgreSQL module at the same release version. Set

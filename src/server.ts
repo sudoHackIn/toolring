@@ -15,15 +15,16 @@ import type { CallToolResult, ServerNotification, ServerRequest } from "@modelco
 import { z } from "zod";
 import { buildZodShape } from "./schema.js";
 import { inspectCatalog } from "./catalog.js";
-import { authorizeCalls, confirmInvocation } from "./call-policy.js";
+import { authorizeCalls, commandAction, confirmInvocation } from "./call-policy.js";
 import { runPipeline } from "./pipeline.js";
-import { runTool } from "./executor.js";
+import { preparePlanners, reviewTarget, type CommandPlan } from "./command-plan.js";
+import { buildArgv, executeCommand } from "./executor.js";
 import {
   builtinModules, configDirectory, fileModuleLoader, resolveModuleLoader, splitModuleCall,
   type ModuleLoader, type ModuleRegistry,
 } from "./modules.js";
 import {
-  bashToolName, callToolName, catalogToolName, managementToolNames, reloadToolName, prefixedName,
+  effectiveCallPolicy, bashToolName, callToolName, catalogToolName, managementToolNames, reloadToolName, prefixedName,
   moduleArgsSchema, moduleCallSchema, moduleCalls, parseConfig, validateModuleCall,
   type ToolringConfig, type CommandToolSpec, type ModuleCall, type ToolSpec,
 } from "./config.js";
@@ -247,8 +248,12 @@ export interface CreateServerOptions {
   dryRun?: boolean;
 }
 
-type ExecutionOptions = CreateServerOptions & {
+type PreparedOptions = CreateServerOptions & Awaited<ReturnType<typeof preparePlanners>>;
+
+type ExecutionOptions = PreparedOptions & {
   server?: McpServer["server"];
+  preparedCommand?: CommandPlan;
+  operationReview?: string[];
   confirm?: (invocation: Record<string, unknown>) => Promise<void>;
   pipeOutput?: boolean;
   stream?: StreamConsumer;
@@ -262,13 +267,14 @@ function createNodeHandler(
   const registry = opts.registry ?? builtinModules;
   const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg, registry, connections));
   const moduleTargets = calls.filter((call): call is ModuleCall => "call" in call);
-  const policy = cfg["call-policy"];
+  const policy = effectiveCallPolicy(cfg);
   const enforcePolicy = policy && (policy.scope === "all" || name === callToolName);
   return async (args: Record<string, unknown>, request?: ToolRequest): Promise<CallToolResult> => {
-    if (enforcePolicy && moduleTargets.length) {
+    if (moduleTargets.length) {
       try {
         const confirm = opts.confirm ?? (invocation => confirmInvocation(invocation, opts.server, request));
-        await authorizeCalls(policy, moduleTargets, args, confirm, opts.dryRun);
+        const reasons = opts.operationReview ?? await opts.reviewOperations(moduleTargets, args);
+        await authorizeCalls(enforcePolicy ? policy : undefined, moduleTargets, args, confirm, opts.dryRun, reasons);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
       }
@@ -293,10 +299,21 @@ export function createToolHandler(
     return async (args, request) => {
       try {
         const confirm = opts.confirm ?? (invocation => confirmInvocation(invocation, opts.server, request));
-        return renderResult(spec, await runTool(spec, args, {
-          ...opts,
-          confirmCommand: (command, argv) => confirm({ tool: prefixedName(cfg, spec), command, argv }),
-        }), opts.pipeOutput);
+        const input = spec["command-policy"] ? z.object(buildZodShape(spec)).strict().parse(args) : args;
+        const argv = buildArgv(spec, input);
+        const sourceAction = spec["command-policy"] ? commandAction(spec["command-policy"], input) : "allow";
+        if (sourceAction === "deny") throw new Error(`Command policy denied "${spec.name}" with these arguments.`);
+        const plan = opts.preparedCommand ?? opts.planCommand(spec.command, argv);
+        const review = opts.operationReview ?? await reviewTarget(opts.reviewOperations, spec, input, plan);
+        if ((review.length || sourceAction === "confirm" || plan.action === "confirm") && !opts.dryRun) {
+          await confirm({ tool: prefixedName(cfg, spec), command: spec.command, argv, connection: plan.connection,
+            target: plan.target, reasons: [...plan.reasons, ...review] });
+        }
+        if (plan.target.kind === "module") {
+          const invoke = createToolHandler(cfg, plan.target.tool, { ...opts, operationReview: review, confirm: async () => {} }, connections);
+          return await invoke(plan.target.args, request);
+        }
+        return renderResult(spec, await executeCommand(spec, plan.target.argv, opts), opts.pipeOutput);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
       }
@@ -367,7 +384,7 @@ class ConfiguredServer extends McpServer {
     });
   }
 
-  setTools(cfg: ToolringConfig, opts: CreateServerOptions, connections: ReadonlyMap<string, PreparedConnection>): void {
+  setTools(cfg: ToolringConfig, opts: PreparedOptions, connections: ReadonlyMap<string, PreparedConnection>): void {
     const tools = prepareTools(cfg, { ...opts, server: this.server }, connections);
     const conflict = tools.find(tool => managementToolNames.has(tool.name));
     if (conflict) throw new Error(`Tool name "${conflict.name}" is reserved by toolring.`);
@@ -395,8 +412,9 @@ class ConfiguredServer extends McpServer {
             return await runPipeline(cfg, script, {
               dryRun: opts.dryRun || dryRun, env: opts.env, signal: request.signal, vars, registry: opts.registry ?? builtinModules,
               confirm: plan => confirmInvocation(plan, this.server, request),
-              invoke: (target, args, confirm, pipeOutput, stream) => {
-                const execution = { ...opts, server: this.server, confirm, pipeOutput, stream };
+              planCommand: opts.planCommand, reviewOperations: opts.reviewOperations, nativeCommands: opts.nativeCommands,
+              invoke: (target, args, confirm, pipeOutput, stream, preparedCommand, operationReview) => {
+                const execution = { ...opts, server: this.server, confirm, pipeOutput, stream, preparedCommand, operationReview };
                 const handler = createToolHandler(cfg, target, execution, connections);
                 return handler(args, request);
               },
@@ -419,7 +437,7 @@ class ConfiguredServer extends McpServer {
 function registerModuleCaller(
   server: ConfiguredServer,
   cfg: ToolringConfig,
-  opts: CreateServerOptions,
+  opts: PreparedOptions,
   connections: ReadonlyMap<string, PreparedConnection>,
 ): RegisteredTool {
   return server.registerTool(callToolName, {
@@ -438,7 +456,7 @@ function registerModuleCaller(
 function registerManagementTools(
   server: ConfiguredServer,
   active: ToolringConfig,
-  opts: CreateServerOptions,
+  opts: PreparedOptions,
   connections: ReadonlyMap<string, PreparedConnection>,
 ): void {
   const { configPath } = opts;
@@ -472,8 +490,9 @@ function registerManagementTools(
         throw new Error("Changes to connections or their module paths require a server restart.");
       }
       await validateConnectionToolCalls(next, connections, opts);
+      const planners = await preparePlanners(next, opts, connections);
       if (reload !== latestReload) throw new Error("A newer reload request superseded this one.");
-      server.setTools(next, { ...opts, env: next.env }, connections);
+      server.setTools(next, { ...opts, env: next.env, ...planners }, connections);
       active = next;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -494,9 +513,10 @@ function registerManagementTools(
 export async function createServer(cfg: ToolringConfig, opts: CreateServerOptions = {}): Promise<McpServer> {
   if (opts.configPath) opts = { ...opts, configPath: path.resolve(opts.configPath) };
   const connections = await prepareConnections(cfg, opts);
+  const prepared = { ...opts, ...await preparePlanners(cfg, opts, connections) };
   const server = new ConfiguredServer(opts);
-  server.setTools(cfg, opts, connections);
-  registerManagementTools(server, cfg, opts, connections);
+  server.setTools(cfg, prepared, connections);
+  registerManagementTools(server, cfg, prepared, connections);
   return server;
 }
 

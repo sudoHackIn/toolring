@@ -7,7 +7,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { lockScopedTable, scopedDdlTables } from "./scoped-ddl.js";
 import { allowedFunctions } from "./allowed-functions.js";
-import { extensionSchema, ident, withSession, type Context, type OperationOptions } from "./connection.js";
+import { extensionSchema, ident, withSession, type Context, type Database, type OperationOptions } from "./connection.js";
 
 function visit(value: unknown, inspect: (key: string, child: unknown) => void) {
   if (!value || typeof value !== "object") return;
@@ -89,14 +89,42 @@ function checkStatement(root: Node, mode: StatementMode, writeSchema?: string) {
   return parameters;
 }
 
-async function statement(sql: string, mode: StatementMode, writeSchema?: string) {
-  if (typeof sql !== "string" || !sql.trim()) throw new Error("Expected SQL text.");
-  const parsed = await parser.parse(sql);
+function singleStatement(parsed: Awaited<ReturnType<typeof parser.parse>>) {
   const root = parsed.stmts?.[0]?.stmt;
   if (parsed.stmts?.length !== 1 || !root) throw new Error("Expected exactly one SQL statement.");
-  return { sql, parameters: checkStatement(root, mode, writeSchema),
+  return root;
+}
+
+async function statement(sql: string, mode: StatementMode, writeSchema?: string) {
+  if (typeof sql !== "string" || !sql.trim()) throw new Error("Expected SQL text.");
+  const root = singleStatement(await parser.parse(sql));
+  return { sql, ...validateStatement(root, mode, writeSchema) };
+}
+
+function validateStatement(root: Node, mode: StatementMode, writeSchema?: string) {
+  return { parameters: checkStatement(root, mode, writeSchema),
     tables: mode === "ddl" && writeSchema !== undefined ? scopedDdlTables(root, writeSchema) : [],
   };
+}
+
+/** Route native SQL to the same published operation a caller would invoke directly. */
+function classify(root: Node) {
+  if ("SelectStmt" in root) return "execute_select";
+  if ("UpdateStmt" in root) return "execute_update";
+  if (isRelationDdl(root)) return "execute_ddl";
+  if (dmlTarget(root)) return "execute_sql";
+  throw new Error("Unsupported psql statement. Expected SELECT, DML or supported relation DDL.");
+}
+
+type SqlAccess = Pick<Database["settings"], "accessMode" | "schema">;
+
+export function psqlOperation(sql: string, access: SqlAccess) {
+  const root = singleStatement(parser.parseSync(sql));
+  const call = classify(root);
+  const modes = { execute_select: "select", execute_update: "update", execute_ddl: "ddl", execute_sql: sqlMode(access) } as const;
+  const mode = modes[call];
+  validateStatement(root, mode, writeSchemaFor(mode, access));
+  return call;
 }
 
 type Statement = Awaited<ReturnType<typeof statement>>;
@@ -121,16 +149,19 @@ const selectParams = z.object({
   statementTimeoutMs: z.number().optional(),
 }).strict();
 
-async function execute({ sql, statementTimeoutMs }: SqlParams, ctx: Context, mode: StatementMode) {
-  const { accessMode, schema } = ctx.connection.settings;
+function writeSchemaFor(mode: StatementMode, { accessMode, schema }: SqlAccess) {
   if (mode === "ddl" && accessMode !== "unrestricted" && accessMode !== "schema-ddl") {
     throw new Error("execute_ddl requires a connection with accessMode: unrestricted or schema-ddl.");
   }
   if (mode === "update" && accessMode !== "unrestricted" && accessMode !== "schema-dml") {
     throw new Error("execute_update requires a connection with accessMode: unrestricted or schema-dml.");
   }
+  return accessMode === "schema-dml" || accessMode === "schema-ddl" ? schema : undefined;
+}
+
+async function execute({ sql, statementTimeoutMs }: SqlParams, ctx: Context, mode: StatementMode) {
+  const writeSchema = writeSchemaFor(mode, ctx.connection.settings);
   if (!Array.isArray(sql) || !sql.length) throw new Error("Expected a nonempty array of SQL statements.");
-  const writeSchema = accessMode === "schema-dml" || accessMode === "schema-ddl" ? schema : undefined;
   const statements: Statement[] = [];
   for (const query of sql) statements.push(await statement(query, mode, writeSchema));
   return { results: await executeQueries(statements, ctx, mode, statementTimeoutMs) };
@@ -160,8 +191,8 @@ export function execute_ddl(params: SqlParams, ctx: Context) {
   return execute(params, ctx, "ddl");
 }
 
-function sqlMode(ctx: Context): StatementMode {
-  switch (ctx.connection.settings.accessMode) {
+function sqlMode({ accessMode }: SqlAccess): StatementMode {
+  switch (accessMode) {
     case "schema-ddl":
     case "restricted": return "read";
     case "schema-dml": return "dml";
@@ -174,7 +205,7 @@ function sqlMode(ctx: Context): StatementMode {
  * @example {"sql":["SELECT 1","SELECT 2"]}
  */
 export function execute_sql(params: SqlParams, ctx: Context) {
-  return execute(params, ctx, sqlMode(ctx));
+  return execute(params, ctx, sqlMode(ctx.connection.settings));
 }
 
 async function readRelativeSql(file: string, directory: string) {
@@ -214,7 +245,7 @@ export async function execute_sql_file({ file, statementTimeoutMs }: OperationOp
   file: string;
 }, ctx: Context) {
   const sql = await readSqlFile(file, ctx);
-  const mode = sqlMode(ctx);
+  const mode = sqlMode(ctx.connection.settings);
   const { stmts } = await parser.parse(sql);
   if (!stmts?.length) throw new Error("Expected at least one SQL statement.");
   // RawStmt offsets count UTF-8 bytes, including in queries with quoted semicolons.

@@ -5,6 +5,7 @@ import { builtinModules, configDirectory, resolveModuleLoader, splitModuleCall, 
 export interface PreparedConnection {
   module: string;
   exports: Record<string, unknown>;
+  getSettings(): Readonly<Record<string, unknown>>;
   getClient(): Promise<unknown>;
 }
 
@@ -31,7 +32,7 @@ export async function prepareConnections(
         exports = await resolveModuleLoader(module, configDir, cfg, registry)();
         modules.set(module, exports);
       }
-      const definition = exports?.connection as Partial<ConnectionDefinition<unknown, unknown>> | undefined;
+      const definition = exports?.connection as Partial<ConnectionDefinition<Record<string, unknown>, unknown>> | undefined;
       if (typeof definition?.schema?.safeParse !== "function" || typeof definition.connect !== "function") {
         throw new Error(`Module "${module}" must export a connection definition with schema.safeParse and connect.`);
       }
@@ -46,11 +47,14 @@ export async function prepareConnections(
 
       const connect = definition.connect.bind(definition);
       let client: Promise<unknown> | undefined;
+      let resolvedSettings: Record<string, unknown> | undefined;
+      const getSettings = () => resolvedSettings ??= definition.resolveSettings?.(result.data) ?? result.data;
       prepared.set(name, {
         module,
         exports,
+        getSettings,
         getClient() {
-          client ??= Promise.resolve().then(() => connect(result.data, scope)).catch(error => {
+          client ??= Promise.resolve().then(() => connect(getSettings(), scope)).catch(error => {
             client = undefined;
             throw new Error(`Connection "${name}" failed to initialize.`, { cause: error });
           });

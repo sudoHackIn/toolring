@@ -39,6 +39,32 @@ test("aliases share a pool within a profile and keep separate PostgreSQL setting
   assert.notEqual((await reloaded.get("reader").getClient()).pool, reader.pool);
 });
 
+test("native psql queries use the pg driver from the CLI and run_bash", async t => {
+  const container = docker("run", "--rm", "-d", "-e", "POSTGRES_PASSWORD=fixture",
+    "-p", "127.0.0.1::5432", "postgres:16-bookworm");
+  t.after(() => docker("stop", container));
+  docker("exec", container, "sh", "-ec",
+    "for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -U postgres && exit 0; sleep 1; done; exit 1");
+  // Both entry points must use pg even when the psql executable is unavailable.
+  const port = docker("port", container, "5432/tcp").split(":").at(-1);
+  const psqlEnv = { TOOLRING_POSTGRES_URL: `postgresql://postgres:fixture@127.0.0.1:${port}/postgres`, PATH: "" };
+  const psqlProfile = file("psql.yaml");
+  const query = "SELECT 42 AS id, current_database() AS db";
+  const expected = { results: [[{ id: 42, db: "postgres" }]] };
+  const cliResult = execFileSync(process.execPath, [cli, "-f", psqlProfile, "call", "psql", "--", "-U", "postgres", "-c", query],
+    { env: psqlEnv, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(cliResult), expected);
+  const psqlClient = new Client({ name: "psql-integration", version: "1" });
+  try {
+    await psqlClient.connect(new StdioClientTransport({ command: process.execPath, args: [cli, "serve", psqlProfile], env: psqlEnv }));
+    const result = await psqlClient.callTool({ name: "run_bash", arguments: { script: `psql -c '${query}'` } });
+    assert.ok(!result.isError, result.content[0].text);
+    assert.deepEqual(JSON.parse(result.content[0].text), expected);
+  } finally {
+    await psqlClient.close();
+  }
+});
+
 test("both profiles run against a disposable PostgreSQL 16 with HypoPG and pg_stat_statements", async t => {
   const container = docker("run", "--rm", "-d", "-e", "POSTGRES_PASSWORD=fixture_admin",
     "-p", "127.0.0.1::5432", "-p", "127.0.0.1::16432", "postgres:16-bookworm", "-c", "shared_preload_libraries=pg_stat_statements");

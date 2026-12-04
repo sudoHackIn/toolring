@@ -32,6 +32,7 @@ const moduleSource = z.string().refine(source => !/[\0\r\n]/.test(source)
 const inputParamSchema = z.object({
   /** Parameter name shown to the agent. */
   name: z.string().regex(/^[a-z][a-zA-Z0-9_]*$/, "must be lowerCamelCase identifier"),
+  aliases: z.array(z.string().regex(/^-[A-Za-z]$/, "expected a short flag such as -f")).optional(),
   /** Human description — the agent reads this to decide how to use it. */
   description: z.string().optional(),
   type: z.enum(["string", "number", "boolean"]).default("string"),
@@ -66,7 +67,7 @@ const baseToolSchema = z.object({
   description: z.string().min(1),
 });
 
-const commandToolSchema = baseToolSchema.extend({
+export const commandToolSchema = baseToolSchema.extend({
   handler: z.never().optional(),
   call: z.never().optional(),
   connection: z.never().optional(),
@@ -158,8 +159,22 @@ const callPolicySchema = z.object({
   })).default([]),
 }).strict();
 
+const operationPoliciesSchema = z.record(z.string().regex(moduleCallPattern), z.object({
+    validators: z.array(z.string().regex(/^([^#]+\.m?js)#[A-Za-z_$][A-Za-z0-9_$]*$/u, "expected a policy file and export, e.g. ./policy.mjs#check")).min(1),
+  }).strict());
+
 export const configSchema = z.object({
+  "tool-policy": callPolicySchema.omit({ scope: true }).extend({ operations: operationPoliciesSchema.optional() }).optional(),
+  "operation-policies": operationPoliciesSchema.optional(),
+  "command-connections": z.record(z.string().regex(commandNamePattern), moduleAlias).optional(),
+  "command-policies": z.record(z.string().regex(commandNamePattern), z.object({
+    parser: moduleAlias.optional(),
+    connection: moduleAlias.optional(),
+    backend: z.enum(["process", "module"]).default("process"),
+    validators: z.array(z.string().regex(moduleCallPattern)).default([]),
+  }).strict()).optional(),
   "bash-policy": z.object({
+    "external-commands": z.array(z.string().regex(commandNamePattern)).optional(),
     default: policyAction.default("deny"),
     "command-defaults": z.record(
       z.string().regex(stageNamePattern).refine(name => name !== "__proto__", "unsupported command name"),
@@ -197,6 +212,16 @@ export type NodeToolSpec = z.infer<typeof handlerToolSchema> | z.infer<typeof mo
 export type ToolSpec = z.infer<typeof toolSchema>;
 export type ToolringConfig = z.infer<typeof configSchema>;
 
+/** New profiles always authorize the canonical operation across entry points. */
+export function effectiveCallPolicy(cfg: ToolringConfig) {
+  const policy = cfg["tool-policy"];
+  return policy ? { scope: "all" as const, default: policy.default, rules: policy.rules } : cfg["call-policy"];
+}
+
+export function operationPolicies(cfg: ToolringConfig) {
+  return cfg["tool-policy"]?.operations ?? cfg["operation-policies"] ?? {};
+}
+
 export const reloadToolName = "toolring_reload";
 export const catalogToolName = "toolring_catalog";
 export const managementToolNames = new Set([reloadToolName, catalogToolName, callToolName]);
@@ -224,7 +249,8 @@ export function policyModuleWarnings(cfg: ToolringConfig, registry: ModuleRegist
     const problem = alias && moduleAvailabilityError(alias, cfg, registry);
     if (problem) warnings.push(`${location}: "${target}" — ${problem}.`);
   }
-  cfg["call-policy"]?.rules.forEach(({ call }, i) => check(splitModuleCall(call)[0], call, `call-policy.rules[${i}]`));
+  const policyKey = cfg["tool-policy"] ? "tool-policy" : "call-policy";
+  effectiveCallPolicy(cfg)?.rules.forEach(({ call }, i) => check(splitModuleCall(call)[0], call, `${policyKey}.rules[${i}]`));
   const bash = cfg["bash-policy"];
   function checkCommand(command: string, location: string) {
     check(pipelineModuleAlias(command, cfg), command, location);
@@ -273,6 +299,21 @@ export function parseConfig(raw: string, registry: ModuleRegistry = builtinModul
 
 /** Cross-field validations that zod alone cannot express. */
 function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
+  const bash = cfg["bash-policy"];
+  if (cfg["tool-policy"] && (cfg["call-policy"] || cfg["operation-policies"])) {
+    throw new ConfigError("Use tool-policy on its own or retain the legacy call-policy and operation-policies.");
+  }
+  for (const command of bash?.["external-commands"] ?? []) {
+    if (managementToolNames.has(command) || command === bashToolName || command === "toolring_help") {
+      throw new ConfigError(`bash-policy.external-commands: "${command}" is reserved by Toolring.`);
+    }
+  }
+  if (bash?.["external-commands"] && (bash.default !== "deny" || bash.rules.length || bash.guards || bash["command-defaults"])) {
+    throw new ConfigError("bash-policy.external-commands cannot be combined with legacy Bash rules or defaults.");
+  }
+  if ((cfg["tool-policy"] || bash?.["external-commands"] || cfg["command-connections"]) && cfg["command-policies"]) {
+    throw new ConfigError("Replace legacy command-policies with module adapters before using tool-policy, external-commands or command-connections.");
+  }
   for (const alias of cfg["enabled-modules"] ?? []) {
     const problem = moduleAvailabilityError(alias, cfg, registry);
     if (problem) throw new ConfigError(`enabled-modules: ${problem}.`);
@@ -286,8 +327,25 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
     const problem = moduleAvailabilityError(module, cfg, registry);
     if (problem) throw new ConfigError(`connections.${name}.module: ${problem}.`);
   }
-  for (const [index, rule] of (cfg["call-policy"]?.rules ?? []).entries()) {
-    const label = `call-policy.rules[${index}]`;
+  const validatorsKey = cfg["tool-policy"] ? "tool-policy.operations" : "operation-policies";
+  for (const call of Object.keys(operationPolicies(cfg))) {
+    validateModuleCall({ call }, cfg, registry, `${validatorsKey}.${call}`);
+  }
+  for (const [name, policy] of Object.entries(cfg["command-policies"] ?? {})) {
+    const label = `command-policies.${name}`;
+    if (!policy.parser && (policy.connection || policy.backend === "module")) {
+      throw new ConfigError(`${label}: a connection or module backend requires a parser.`);
+    }
+    if (policy.connection && cfg.connections?.[policy.connection]?.module !== policy.parser) {
+      throw new ConfigError(`${label}: connection must exist and belong to the parser module.`);
+    }
+    for (const alias of [policy.parser, ...policy.validators.map(ref => splitModuleCall(ref)[0])]) {
+      const problem = alias && moduleAvailabilityError(alias, cfg, registry);
+      if (problem) throw new ConfigError(`${label}: ${problem}.`);
+    }
+  }
+  for (const [index, rule] of (effectiveCallPolicy(cfg)?.rules ?? []).entries()) {
+    const label = `${cfg["tool-policy"] ? "tool-policy" : "call-policy"}.rules[${index}]`;
     validateModuleCall(rule, cfg, registry, label, true);
     const allowed = rule["allowed-args"];
     if (allowed && Object.keys(rule.when ?? {}).some(key => !allowed.includes(key))) {
@@ -411,8 +469,13 @@ export function validateModuleCall(step: ModuleCall, cfg: ToolringConfig, regist
 }
 
 function validateParams(tool: ToolSpec): void {
+  const aliases = new Set<string>();
   for (const p of tool.params) {
     const label = `Tool "${tool.name}": param "${p.name}"`;
+    for (const alias of p.aliases ?? []) {
+      if (aliases.has(alias)) throw new ConfigError(`${label}: duplicate flag alias "${alias}".`);
+      aliases.add(alias);
+    }
     if (p.enum && (p.type !== "string" || p.enum.length === 0)) {
       throw new ConfigError(`${label} requires a nonempty enum on a string parameter.`);
     }

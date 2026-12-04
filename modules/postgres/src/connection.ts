@@ -7,6 +7,10 @@ import type { ConnectionContext, ConnectionDefinition } from "@sudohackin/toolri
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Expected an environment variable name");
 const timeoutMs = z.number().int().min(0).max(2_147_483_647);
+export const sqlAccess = z.object({
+  schema: z.string().min(1).default("public"),
+  accessMode: z.enum(["restricted", "unrestricted", "schema-dml", "schema-ddl"]).default("restricted"),
+});
 const schema = z.object({
   url: z.string().regex(/^postgres(?:ql)?:\/\//, "Expected a PostgreSQL URI").optional(),
   urlEnv: envName.optional(),
@@ -18,8 +22,7 @@ const schema = z.object({
   password: z.string().min(1).optional(),
   passwordEnv: envName.optional(),
   params: z.record(z.string().min(1), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  schema: z.string().min(1).default("public"),
-  accessMode: z.enum(["restricted", "unrestricted", "schema-dml", "schema-ddl"]).default("restricted"),
+  ...sqlAccess.shape,
   poolMax: z.number().int().safe().positive().default(5),
   connectionTimeoutMs: timeoutMs.default(5000),
   statementTimeoutMs: timeoutMs.default(30000),
@@ -61,13 +64,42 @@ function poolConfig(settings: Database["settings"]): pg.PoolConfig {
   };
 }
 
+export type PsqlTarget = Partial<Record<"host" | "port" | "database" | "user", string>>;
+
+// A selector checked during planning must describe the configuration used by the pool,
+// including when a URL or username is supplied through an environment variable.
+const configsBySettings = new WeakMap<object, pg.PoolConfig>();
+function boundPoolConfig(settings: Readonly<Record<string, unknown>>) {
+  let config = configsBySettings.get(settings);
+  if (!config) {
+    config = poolConfig(schema.parse(settings));
+    configsBySettings.set(settings, config);
+  }
+  return config;
+}
+
+export function checkPsqlTarget(settings: Readonly<Record<string, unknown>>, explicit: PsqlTarget) {
+  if (!Object.keys(explicit).length) return;
+  const config = boundPoolConfig(settings);
+  // Only accept selectors fixed by the connection. Values inherited from the
+  // driver's environment can change independently of the Toolring profile.
+  const target = config.connectionString ? pgConnectionString.parse(config.connectionString) : config;
+  for (const key of Object.keys(explicit) as (keyof PsqlTarget)[]) {
+    const expected = target[key];
+    if (expected === undefined || expected === null || expected === "") {
+      throw new Error(`psql ${key} is not pinned by the bound connection. Omit the selector or set it in the profile.`);
+    }
+    if (explicit[key] !== String(expected)) throw new Error(`psql ${key} conflicts with the bound connection.`);
+  }
+}
+
 const poolsByScope = new WeakMap<object, { config: pg.PoolConfig; pool: pg.Pool }[]>();
 
 export const connection = {
   schema,
   connect(settings, scope: object = {}) {
     const config = {
-      ...poolConfig(settings),
+      ...boundPoolConfig(settings),
       max: settings.poolMax,
       connectionTimeoutMillis: settings.connectionTimeoutMs,
       allowExitOnIdle: true,

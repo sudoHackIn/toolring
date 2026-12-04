@@ -15,6 +15,7 @@
     "dist",
     "registry.mjs",
     "profile.yaml",
+    "psql.yaml",
     "all-tools.yaml",
     "guarded.yaml",
     "ddl.yaml",
@@ -31,6 +32,7 @@
   "scripts": {
     "build": "toolring-catalog-gen && tsc -p tsconfig.json",
     "prepack": "pnpm run build",
+    "test": "pnpm run build && node --test test/psql.mjs",
     "test:integration": "pnpm run build && node --test test/stdio.mjs",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },

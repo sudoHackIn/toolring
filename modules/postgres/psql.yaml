@@ -1,0 +1,24 @@
+modules:
+  postgres: "@sudohackin/toolring-postgres"
+
+connections:
+  reports:
+    module: postgres
+    urlEnv: TOOLRING_POSTGRES_URL
+    accessMode: restricted
+
+bash-policy:
+  external-commands: []
+
+tool-policy:
+  default: deny
+  rules:
+    - { call: postgres.execute_select, connection: reports, action: allow }
+
+tools:
+  - name: select_rows
+    description: Run SELECT on the reports connection
+    call: postgres.execute_select
+    connection: reports
+    params:
+      - { name: sql, type: "string[]", required: true }

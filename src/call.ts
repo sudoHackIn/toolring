@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { moduleArgsSchema, moduleCallSchema, prefixedName, type ToolringConfig } from "./config.js";
+import { commandToolSchema, type ToolSpec, moduleArgsSchema, moduleCallSchema, pipelineModuleAlias, prefixedName, type ToolringConfig } from "./config.js";
 import { prepareConnections } from "./connections.js";
 import { buildZodShape, parseInput } from "./schema.js";
+import { parseToolTokens } from "./pipeline-io.js";
+import { stageDecision, planExternalCommand } from "./pipeline.js";
+import { preparePlanners } from "./command-plan.js";
 import { createToolHandler, type CreateServerOptions } from "./server.js";
 import type { StreamConsumer } from "./tool-stream.js";
 
@@ -40,21 +43,43 @@ export const streamToStdout: StreamConsumer = async (chunks, stopSource) => {
   }
 };
 
+export { parseConfig } from "./config.js";
+
+/** Invoke a configured tool from a script using the same argv and policy as the CLI. */
 export async function callConfiguredTool(
-  cfg: ToolringConfig, name: string, tokens: string[], opts: CreateServerOptions & { stream?: StreamConsumer; connection?: string },
+  cfg: ToolringConfig, name: string, tokens: string[], opts: CreateServerOptions & { stream?: StreamConsumer; connection?: string } = {},
 ) {
-  const spec = cfg.tools.find(tool => prefixedName(cfg, tool) === name);
+  let spec: ToolSpec | undefined = cfg.tools.find(tool => prefixedName(cfg, tool) === name);
+  const connections = await prepareConnections(cfg, opts);
+  const directAlias = pipelineModuleAlias(name, cfg);
+  const planners = await preparePlanners(cfg, opts, connections, !spec && !directAlias);
+  const owned = planners.nativeCommands.has(name);
+  const native = !spec && (owned || !directAlias && cfg["bash-policy"]?.["external-commands"]?.includes(name));
+  if (native) {
+    const bash = cfg["bash-policy"];
+    if (bash) {
+      const verdict = stageDecision(bash, owned, name, tokens);
+      if (verdict.action === "deny") throw new Error(`Command denied: ${verdict.reason}`);
+      if (verdict.action === "confirm" && !opts.dryRun) throw new Error("Command requires user confirmation.");
+    }
+    spec = commandToolSchema.parse({ name: "cli_command", description: name, command: name, args: tokens });
+    tokens = [];
+  }
   if (!spec && !name.includes(".")) throw new Error(`Unknown tool "${name}". Run "toolring inspect <config.yaml>" to list the published names.`);
 
   if (spec && opts.connection !== undefined) throw new Error("--connection applies only to direct module calls.");
   const target = spec ?? moduleCallSchema.parse({ call: name, connection: opts.connection });
   const schema = spec ? z.object(buildZodShape(spec)).strict() : moduleArgsSchema;
-  const input = schema.safeParse(parseInput(spec, tokens));
+  const normalized = spec ? parseToolTokens(spec, tokens, [], "cli").argv.map(token => token.replace(/^--/, "")) : tokens;
+  const input = schema.safeParse(parseInput(spec, normalized));
   if (!input.success) {
     const issues = input.error.issues.map(issue => [issue.path.join("."), issue.message].filter(Boolean).join(": "));
     throw new Error(`Invalid arguments for "${name}": ${issues.join("; ")}`);
   }
-  const connections = await prepareConnections(cfg, opts);
-  const invoke = createToolHandler(cfg, target, opts, connections);
+  const preparedCommand = native && spec?.command ? planExternalCommand(cfg, planners.planCommand, name, spec.args) : undefined;
+  const invoke = createToolHandler(cfg, target, {
+    registry: opts.registry, configPath: opts.configPath, dryRun: opts.dryRun, stream: opts.stream,
+    env: opts.env ?? cfg.env, ...planners, preparedCommand,
+  }, connections);
   return invoke(input.data);
 }

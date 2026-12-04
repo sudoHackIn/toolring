@@ -112,6 +112,11 @@ export async function runTool(
     }
   }
 
+  return executeCommand(spec, argv, opts);
+}
+
+/** Execute the exact argument vector approved by the planner. */
+export async function executeCommand(spec: CommandToolSpec, argv: string[], opts: RunOptions): Promise<ExecResult> {
   if (opts.dryRun) {
     return {
       ok: true,

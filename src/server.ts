@@ -32,6 +32,7 @@ import { prepareConnections, validateConnectionToolCalls, type PreparedConnectio
 import { sendStdout, stdoutToken } from "./stdout-protocol.js";
 import { collectOutput, isToolStream, outputBytes, type StreamConsumer } from "./tool-stream.js";
 import { stdoutExtension, type ConnectionContext, type ToolContext } from "./module-contract.js";
+import { prepareMcpServers, closeMcpServers, McpUpstream, operationName } from "./mcp-servers.js";
 
 export { prefixedName } from "./config.js";
 
@@ -81,12 +82,14 @@ function renderResult(spec: CommandToolSpec, res: import("./executor.js").ExecRe
   return { content: [{ type: "text", text: parts.join("\n\n") }], isError: !ok };
 }
 
-interface NodeTarget {
+interface LocalTarget {
   label: string;
   exportName: string;
   load: ModuleLoader;
   connection?: PreparedConnection;
 }
+
+type NodeTarget = LocalTarget | { label: string; exportName: string; upstream: McpUpstream };
 
 function resolveNodeTarget(
   spec: ModuleCall | { handler: string },
@@ -94,6 +97,7 @@ function resolveNodeTarget(
   cfg: ToolringConfig,
   registry: ModuleRegistry,
   connections: ReadonlyMap<string, PreparedConnection>,
+  upstreams: ReadonlyMap<string, McpUpstream>,
 ): NodeTarget {
   if ("handler" in spec) {
     const filename = path.resolve(configDir, spec.handler);
@@ -105,6 +109,8 @@ function resolveNodeTarget(
   }
 
   const [alias, exportName] = splitModuleCall(spec.call);
+  const upstream = upstreams.get(alias);
+  if (upstream) return { label: `MCP tool ${JSON.stringify(spec.call)}`, exportName, upstream };
   const connection = spec.connection === undefined ? undefined : connections.get(spec.connection);
   const binding = spec.connection === undefined ? "" : ` using connection ${JSON.stringify(spec.connection)}`;
   return {
@@ -123,7 +129,7 @@ type Operation = (
 
 type ToolRequest = Pick<RequestHandlerExtra<ServerRequest, ServerNotification>, "_meta" | "signal" | "sendNotification" | "requestId">;
 
-async function loadOperation(target: NodeTarget): Promise<Operation> {
+async function loadOperation(target: LocalTarget): Promise<Operation> {
   const module = await target.load();
   if (typeof module !== "object" || module === null) {
     throw new Error(`Expected exports from ${target.label}.`);
@@ -146,9 +152,9 @@ async function runNodeTool(
 ): Promise<CallToolResult> {
   if (opts.dryRun) {
     const text = sequence
-      ? ["[DRY RUN] Would call these Node.js steps in order.",
+      ? ["[DRY RUN] Would call these steps in order.",
         ...targets.map((target, index) => `${index + 1}. ${target.label}`)].join("\n")
-      : `[DRY RUN] Would call Node.js ${targets[0].label}.`;
+      : `[DRY RUN] Would call ${targets[0].label}.`;
     return { content: [{ type: "text", text }] };
   }
 
@@ -176,17 +182,28 @@ async function runNodeTool(
   let index = 0;
   try {
     // Resolve all exports before any step runs so an invalid later export does not cause partial execution.
-    const operations: Operation[] = [];
+    const operations: (Operation | McpUpstream)[] = [];
     for (const target of targets) {
       index = operations.length;
-      operations.push(await loadOperation(target));
+      if ("upstream" in target) {
+        if (sequence && !(await target.upstream.list(context.signal)).some(tool => operationName(tool.name) === target.exportName)) {
+          throw new Error(`Unknown ${target.label}.`);
+        }
+        operations.push(target.upstream);
+      } else operations.push(await loadOperation(target));
     }
     let result: unknown;
     for (const [step, handler] of operations.entries()) {
       index = step;
-      const { connection } = targets[step];
+      const target = targets[step];
       const params = sequence ? structuredClone(args) : args;
       controller.signal.throwIfAborted();
+      if (handler instanceof McpUpstream) {
+        const response = await handler.call(target.exportName, params, context.signal);
+        if (response.isError || step === operations.length - 1) return response;
+        continue;
+      }
+      const connection = "connection" in target ? target.connection : undefined;
       result = connection
         ? await handler(params, { ...context, connection: await connection.getClient() })
         : await handler(params, context);
@@ -209,9 +226,11 @@ async function runNodeTool(
     return { content: [{ type: "text", text: opts.pipeOutput ? output : truncate(output) }] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const failed = targets[index];
+    const subject = "upstream" in failed ? failed.label : `Node.js handler for "${name}"`;
     const step = sequence ? ` at step ${index + 1} (${targets[index].label})` : "";
     return {
-      content: [{ type: "text", text: truncate(`Node.js handler for "${name}" failed${step}: ${message}`) }],
+      content: [{ type: "text", text: truncate(`${subject} failed${step}: ${message}`) }],
       isError: true,
     };
   } finally {
@@ -248,7 +267,7 @@ export interface CreateServerOptions {
   dryRun?: boolean;
 }
 
-type PreparedOptions = CreateServerOptions & Awaited<ReturnType<typeof preparePlanners>>;
+type PreparedOptions = CreateServerOptions & { upstreams: ReadonlyMap<string, McpUpstream> } & Awaited<ReturnType<typeof preparePlanners>>;
 
 type ExecutionOptions = PreparedOptions & {
   server?: McpServer["server"];
@@ -265,7 +284,7 @@ function createNodeHandler(
 ) {
   const configDir = configDirectory(opts.configPath);
   const registry = opts.registry ?? builtinModules;
-  const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg, registry, connections));
+  const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg, registry, connections, opts.upstreams));
   const moduleTargets = calls.filter((call): call is ModuleCall => "call" in call);
   const policy = effectiveCallPolicy(cfg);
   const enforcePolicy = policy && (policy.scope === "all" || name === callToolName);
@@ -374,14 +393,10 @@ class ConfiguredServer extends McpServer {
   private tools: RegisteredTool[] = [];
   private updatingTools = false;
 
-  constructor({ configPath, registryPath }: CreateServerOptions) {
-    const guide = require.resolve("@sudohackin/toolring-mcp/AGENT-INSTRUCTIONS.ru.md");
-    const instructions = [readFileSync(guide, "utf8").trimEnd()];
-    if (configPath) instructions.push(`Активный YAML на сервере: ${JSON.stringify(configPath)}`);
-    if (registryPath) instructions.push(`Файл --registry на сервере: ${JSON.stringify(path.resolve(registryPath))}`);
+  constructor(instructions: string) {
     super({ name: "toolring", version: packageVersion }, {
       capabilities: { tools: {}, experimental: { [stdoutExtension]: { version: 1 } } },
-      instructions: instructions.join("\n\n"),
+      instructions,
     });
   }
 
@@ -442,7 +457,7 @@ function registerModuleCaller(
   connections: ReadonlyMap<string, PreparedConnection>,
 ): RegisteredTool {
   return server.registerTool(callToolName, {
-    description: "Invoke a named module function from toolring_catalog. Pass its arguments and, if needed, a connection alias from the catalog.",
+    description: "Invoke a module function or upstream MCP tool from toolring_catalog. Pass its arguments and, if needed, a connection alias from the catalog.",
     inputSchema: moduleCallSchema.extend({ args: moduleArgsSchema.default({}) }),
   }, async ({ args, ...call }, request): Promise<CallToolResult> => {
     try {
@@ -454,35 +469,54 @@ function registerModuleCaller(
   });
 }
 
-function registerManagementTools(
-  server: ConfiguredServer,
-  active: ToolringConfig,
-  opts: PreparedOptions,
-  connections: ReadonlyMap<string, PreparedConnection>,
-): void {
-  const { configPath } = opts;
+/** Prepare the profile once. Each client gets its own protocol peer and request IDs. */
+export async function prepareServerRuntime(active: ToolringConfig, opts: CreateServerOptions = {}) {
+  if (opts.configPath) opts = { ...opts, configPath: path.resolve(opts.configPath) };
+  const { configPath, registryPath } = opts;
+  const guide = require.resolve("@sudohackin/toolring-mcp/AGENT-INSTRUCTIONS.ru.md");
+  const instructions = [readFileSync(guide, "utf8").trimEnd()];
+  if (configPath) instructions.push(`Активный YAML на сервере: ${JSON.stringify(configPath)}`);
+  if (registryPath) instructions.push(`Файл --registry на сервере: ${JSON.stringify(path.resolve(registryPath))}`);
+  const sessionInstructions = instructions.join("\n\n");
+  const connections = await prepareConnections(active, opts);
+  const upstreams = prepareMcpServers(active, configDirectory(configPath), packageVersion);
+  let prepared = { ...opts, upstreams, ...await preparePlanners(active, opts, connections) };
+  const sessions = new Set<ConfiguredServer>();
   let latestReload = 0;
-  server.registerTool(catalogToolName, {
-    description: "List module aliases, or inspect its operations, descriptions, parameters, examples and use in the active profile.",
-    inputSchema: z.object({ module: z.string().optional().describe("Exact alias from the module list") }).strict(),
-  }, async ({ module }): Promise<CallToolResult> => {
-    try {
-      const catalog = await inspectCatalog(module, active, opts.registry ?? builtinModules, configPath, connections);
-      return { content: [{ type: "text", text: JSON.stringify(catalog) }] };
-    } catch (error) {
-      return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
-    }
-  });
-  server.registerTool(reloadToolName, {
-    description: "Reload the tools from this server's YAML file. Call after saving changes to the file.",
-    inputSchema: z.object({}).strict(),
-  }, async (): Promise<CallToolResult> => {
+
+  function openSession(): McpServer {
+    const server = new ConfiguredServer(sessionInstructions);
+    server.setTools(active, prepared, connections);
+    server.registerTool(catalogToolName, {
+      description: "List module and MCP server aliases, or inspect the selected alias for callable operations and their schemas.",
+      inputSchema: z.object({ module: z.string().optional().describe("Exact alias from the module list") }).strict(),
+    }, async ({ module }, request): Promise<CallToolResult> => {
+      try {
+        const catalog = await inspectCatalog(module, active, opts.registry ?? builtinModules, configPath, connections, upstreams, request.signal);
+        return { content: [{ type: "text", text: JSON.stringify(catalog) }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+      }
+    });
+    server.registerTool(reloadToolName, {
+      description: "Reload the tools from this server's YAML file. Call after saving changes to the file.",
+      inputSchema: z.object({}).strict(),
+    }, reloadProfile);
+    sessions.add(server);
+    server.server.onclose = () => { sessions.delete(server); };
+    return server;
+  }
+
+  async function reloadProfile(): Promise<CallToolResult> {
     const reload = ++latestReload;
     try {
       if (!configPath) throw new Error("This server started without a YAML config file.");
       const next = parseConfig(readFileSync(configPath, "utf8"), opts.registry);
       if (isDeepStrictEqual(next, active)) {
         return { content: [{ type: "text", text: "Configuration is already up to date." }] };
+      }
+      if (!isDeepStrictEqual(next["mcp-servers"] ?? {}, active["mcp-servers"] ?? {})) {
+        throw new Error("Changes to mcp-servers require a server restart.");
       }
       // Reuse live clients. The module contract has no hook for closing replaced clients.
       if (!isDeepStrictEqual(next.connections ?? {}, active.connections ?? {}) ||
@@ -493,7 +527,9 @@ function registerManagementTools(
       await validateConnectionToolCalls(next, connections, opts);
       const planners = await preparePlanners(next, opts, connections);
       if (reload !== latestReload) throw new Error("A newer reload request superseded this one.");
-      server.setTools(next, { ...opts, env: next.env, ...planners }, connections);
+      const replacement = { ...prepared, env: next.env, ...planners };
+      for (const server of sessions) server.setTools(next, replacement, connections);
+      prepared = replacement;
       active = next;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -503,21 +539,29 @@ function registerManagementTools(
       };
     }
 
-    void server.server.sendToolListChanged().catch(error => {
-      console.error("toolring: could not notify client of reloaded tools:", error);
-    });
+    for (const server of sessions) {
+      void server.server.sendToolListChanged().catch(error => {
+        console.error("toolring: could not notify client of reloaded tools:", error);
+      });
+    }
     return { content: [{ type: "text", text: `Reloaded configuration (${active.tools.length} configured tools).` }] };
-  });
+  }
+
+  return {
+    openSession,
+    async close() {
+      await Promise.allSettled([...sessions].map(server => server.close()));
+      await closeMcpServers(upstreams);
+    },
+  };
 }
 
-/** Build an McpServer from a validated config. */
+/** Build a standalone peer for a single client. */
 export async function createServer(cfg: ToolringConfig, opts: CreateServerOptions = {}): Promise<McpServer> {
-  if (opts.configPath) opts = { ...opts, configPath: path.resolve(opts.configPath) };
-  const connections = await prepareConnections(cfg, opts);
-  const prepared = { ...opts, ...await preparePlanners(cfg, opts, connections) };
-  const server = new ConfiguredServer(opts);
-  server.setTools(cfg, prepared, connections);
-  registerManagementTools(server, cfg, prepared, connections);
+  const runtime = await prepareServerRuntime(cfg, opts);
+  const server = runtime.openSession();
+  const forgetSession = server.server.onclose;
+  server.server.onclose = () => { forgetSession?.(); void runtime.close(); };
   return server;
 }
 
@@ -527,4 +571,5 @@ export async function runStdio(cfg: ToolringConfig, opts: CreateServerOptions = 
   globalThis.console = new Console(process.stderr);
   const server = await createServer(cfg, opts);
   await server.connect(new StdioServerTransport());
+  process.stdin.once("end", () => { void server.close(); });
 }

@@ -133,6 +133,7 @@ export async function preparePlanners(
   const operations = operationPolicies(cfg);
   for (const call of Object.keys(operations)) {
     const [module, operation] = splitModuleCall(call);
+    if (Object.hasOwn(cfg["mcp-servers"] ?? {}, module)) continue;
     const exports = await load(module);
     if (!Object.hasOwn(exports, operation) || typeof exports[operation] !== "function") {
       throw new Error(`Unknown operation "${call}" in the configured operation validators.`);
@@ -194,12 +195,14 @@ export async function preparePlanners(
   const bindings = new Map(Object.entries(cfg["command-connections"] ?? {}));
   const legacyPolicies = new Map(Object.entries(cfg["command-policies"] ?? {}));
   for (const alias of aliases) {
+    if (Object.hasOwn(cfg["mcp-servers"] ?? {}, alias)) continue;
     const adapters = (await load(alias)).commandAdapters;
     if (adapters === undefined) continue;
     if (!adapters || typeof adapters !== "object" || Array.isArray(adapters)) throw new Error(`Invalid commandAdapters in "${alias}".`);
     const candidates = [...connections].filter(([, conn]) => conn.module === alias).map(([name]) => name);
     for (const [name, adapter] of Object.entries(adapters)) {
       if (!commandNamePattern.test(name) || managementToolNames.has(name) || [bashToolName, "toolring_help"].includes(name)
+        || (name.includes(".") && Object.hasOwn(cfg["mcp-servers"] ?? {}, splitModuleCall(name)[0]))
         || published.has(name) || nativeCommands.has(name)) throw new Error(`Ambiguous or reserved command "${name}" in module "${alias}".`);
       const legacy = legacyPolicies.get(name);
       if (legacy && legacy.parser !== alias) throw new Error(`Command "${name}" belongs to module "${alias}".`);

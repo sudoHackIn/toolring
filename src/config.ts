@@ -117,8 +117,9 @@ const handlerToolSchema = nodeToolBase.extend({
 });
 
 const moduleCallPattern = /^[a-z][a-z0-9_]*\.[A-Za-z_$][A-Za-z0-9_$]*$/u;
+const qualifiedCallPattern = /^[a-z][a-z0-9_]*\.[A-Za-z0-9_.$-]+$/u;
 export const moduleCallSchema = z.object({
-  call: z.string().regex(moduleCallPattern, "must have the form module.function"),
+  call: z.string().regex(qualifiedCallPattern, "must have the form module.function"),
   connection: moduleAlias.optional(),
 }).strict();
 
@@ -149,7 +150,7 @@ const toolSchema = z.union([commandToolSchema, handlerToolSchema, moduleToolSche
 export const callToolName = "toolring_call";
 export const bashToolName = "run_bash";
 export const commandNamePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u;
-export const stageNamePattern = new RegExp(`${commandNamePattern.source}|${moduleCallPattern.source}`, "u");
+export const stageNamePattern = new RegExp(`${commandNamePattern.source}|${qualifiedCallPattern.source}`, "u");
 // Zod records silently discard __proto__. Reject it before a condition or argument disappears.
 export const moduleArgsSchema = z.record(z.string().refine(key => key !== "__proto__", "unsupported argument name"), z.unknown());
 const callRule = moduleCallSchema.extend({
@@ -164,7 +165,7 @@ const callPolicySchema = z.object({
   rules: z.array(callRule).default([]),
 }).strict();
 
-const operationPoliciesSchema = z.record(z.string().regex(moduleCallPattern), z.object({
+const operationPoliciesSchema = z.record(z.string().regex(qualifiedCallPattern), z.object({
     validators: policyValidators,
   }).strict());
 
@@ -208,6 +209,10 @@ export const configSchema = z.object({
   /** Tool namespace prefix, e.g. "ffmpeg" → tools named "ffmpeg_probe". */
   prefix: z.string().regex(/^[a-z][a-z0-9-]*$/).optional(),
   env: z.record(z.string()).optional(),
+  "mcp-servers": z.record(moduleAlias, z.union([
+    z.object({ url: z.string().url().regex(/^https?:\/\//i, "expected an HTTP(S) endpoint") }).strict(),
+    z.object({ command: z.string().min(1), args: z.array(z.string()).optional(), env: z.record(z.string()).optional() }).strict(),
+  ])).optional(),
   modules: z.record(moduleAlias, moduleSource).optional(),
   "enabled-modules": z.array(moduleAlias).optional(),
   connections: z.record(moduleAlias, z.object({ module: moduleAlias }).passthrough()).optional(),
@@ -246,6 +251,8 @@ export function moduleCalls(tool: ToolSpec): readonly ModuleCall[] {
 
 /** With an explicit module list, module.function stages keep their meaning even when disabled. */
 export function pipelineModuleAlias(name: string, cfg: ToolringConfig): string | undefined {
+  const [alias] = splitModuleCall(name);
+  if (qualifiedCallPattern.test(name) && Object.hasOwn(cfg["mcp-servers"] ?? {}, alias)) return alias;
   if (!moduleCallPattern.test(name)) return undefined;
   if (!cfg["allow-unpublished-tools"] && cfg["enabled-modules"] === undefined) return undefined;
   return splitModuleCall(name)[0];
@@ -327,6 +334,9 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
     const problem = moduleAvailabilityError(alias, cfg, registry);
     if (problem) throw new ConfigError(`enabled-modules: ${problem}.`);
   }
+  for (const alias of Object.keys(cfg["mcp-servers"] ?? {})) {
+    if (registry.has(alias) || Object.hasOwn(cfg.modules ?? {}, alias)) throw new ConfigError(`MCP server alias "${alias}" conflicts with a module.`);
+  }
   for (const alias of Object.keys(cfg.modules ?? {})) {
     if (registry.has(alias)) {
       throw new ConfigError(`Module alias "${alias}" is reserved for a preloaded module.`);
@@ -342,6 +352,9 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
   }
   for (const [name, policy] of Object.entries(cfg["command-policies"] ?? {})) {
     const label = `command-policies.${name}`;
+    if (name.includes(".") && Object.hasOwn(cfg["mcp-servers"] ?? {}, splitModuleCall(name)[0])) {
+      throw new ConfigError(`${label}: command name conflicts with the MCP server namespace.`);
+    }
     if (!policy.parser && (policy.connection || policy.backend === "module")) {
       throw new ConfigError(`${label}: a connection or module backend requires a parser.`);
     }
@@ -464,14 +477,14 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
 /** Resolve the same module and connection names for YAML and direct MCP calls. */
 export function validateModuleCall(step: ModuleCall, cfg: ToolringConfig, registry: ModuleRegistry, label: string, policyRule = false): void {
   const [alias, exportName] = splitModuleCall(step.call);
-  if (exportName === "default") {
+  const problem = moduleAvailabilityError(alias, cfg, registry);
+  if (problem && policyRule) return;
+  const remote = Object.hasOwn(cfg["mcp-servers"] ?? {}, alias);
+  if (remote && step.connection !== undefined) throw new ConfigError(`${label}: MCP server "${alias}" already selects its connection.`);
+  if (!remote && (exportName === "default" || (!moduleCallPattern.test(step.call) && !(policyRule && exportName === "*")))) {
     throw new ConfigError(`${label}: call requires a named module export.`);
   }
-  const problem = moduleAvailabilityError(alias, cfg, registry);
-  if (problem) {
-    if (policyRule) return;
-    throw new ConfigError(`${label}: ${problem}.`);
-  }
+  if (problem) throw new ConfigError(`${label}: ${problem}.`);
   if (step.connection !== undefined && !Object.hasOwn(cfg.connections ?? {}, step.connection)) {
     throw new ConfigError(`${label}: unknown connection "${step.connection}".`);
   }

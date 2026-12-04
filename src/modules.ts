@@ -72,11 +72,11 @@ async function resolveProfilePackage(source: string, configDir: string): Promise
   return resolveImport(source, pathToFileURL(path.join(path.dirname(root), "toolring.yaml")).href);
 }
 
-type ModuleProfile = Pick<ToolringConfig, "modules" | "enabled-modules">;
+type ModuleProfile = Pick<ToolringConfig, "modules" | "enabled-modules" | "mcp-servers">;
 
 export function moduleAvailabilityError(alias: string, cfg: ModuleProfile, registry: ModuleRegistry): string | undefined {
   if (cfg["enabled-modules"] && !cfg["enabled-modules"].includes(alias)) return `module "${alias}" is not enabled in this profile`;
-  if (!registry.has(alias) && !Object.hasOwn(cfg.modules ?? {}, alias)) return `unknown module alias "${alias}"`;
+  if (!registry.has(alias) && !Object.hasOwn(cfg.modules ?? {}, alias) && !Object.hasOwn(cfg["mcp-servers"] ?? {}, alias)) return `unknown module alias "${alias}"`;
 }
 
 export function resolveModuleLoader(
@@ -84,6 +84,7 @@ export function resolveModuleLoader(
 ): ModuleLoader {
   const problem = moduleAvailabilityError(alias, cfg, registry);
   if (problem) throw new Error(problem);
+  if (Object.hasOwn(cfg["mcp-servers"] ?? {}, alias)) throw new Error(`"${alias}" is an MCP server, not a JavaScript module`);
   const registered = registry.get(alias);
   if (registered) return registered;
   const source = cfg.modules![alias];

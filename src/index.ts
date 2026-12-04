@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { prefixedName, parseConfig, policyModuleWarnings, ConfigError } from "./config.js";
 import { buildInputSchema } from "./schema.js";
+import { serveHttp } from "./http-server.js";
 import { packageVersion, runStdio } from "./server.js";
 import { callConfiguredTool, streamToStdout } from "./call.js";
 import { builtinModules, loadModuleRegistry, type ModuleRegistry } from "./modules.js";
@@ -39,7 +40,8 @@ function usage(error?: string): never {
   toolring --version                       Print the installed package version
   toolring skill [name]                    Print SKILL.md (default: toolring)
   toolring skills [name]                   List project skills or print a named SKILL.md
-  toolring [-f <file>] serve [--dry-run]     Start an MCP server on stdio
+  toolring [-f <file>] serve [--transport stdio|http] [--host <host>] [--port <port>] [--dry-run]
+      Start an MCP server on stdio (default) or Streamable HTTP at /mcp (default 127.0.0.1:8080).
   toolring [-f <file>] validate              Validate a config file
   toolring [-f <file>] inspect               Show the tools that would be exposed
   toolring [-f <file>] call <tool> [name=value ...] [--dry-run]
@@ -95,6 +97,7 @@ function parseArguments(argv: string[]) {
   let registryPath: string | undefined;
   let connection: string | undefined;
   let configPath: string | undefined;
+  const listener = new Map<string, string>();
   let dryRun = false;
   while (i < argv.length) {
     const arg = argv[i++];
@@ -114,6 +117,11 @@ function parseArguments(argv: string[]) {
       if (connection !== undefined) usage("--connection can be specified only once.");
       connection = arg === "--connection" ? argv[i++] : arg.slice("--connection=".length);
       if (!connection || connection.startsWith("-")) usage("--connection requires a connection alias.");
+    } else if (!afterTool && /^--(transport|host|port)(=|$)/.test(arg)) {
+      const [key] = arg.split("=", 1);
+      const value = arg === key ? argv[i++] : arg.slice(key.length + 1);
+      if (!value || value.startsWith("-") || listener.has(key)) usage(`${key} requires one value.`);
+      listener.set(key, value);
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--help" || (arg === "-h" && !afterTool)) {
@@ -143,7 +151,14 @@ function parseArguments(argv: string[]) {
   }
   if (connection !== undefined && cmd !== "call") usage("--connection is only available for call.");
   if (commandArgs.length && cmd !== "call") usage("Command arguments after -- require call.");
-  return { cmd, configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
+  if (listener.size && cmd && cmd !== "serve") usage("Transport options apply only to serve.");
+  const transport = listener.get("--transport") ?? "stdio";
+  if (transport !== "stdio" && transport !== "http") usage("--transport must be stdio or http.");
+  if (transport !== "http" && (listener.has("--port") || listener.has("--host"))) usage("--host and --port require --transport http.");
+  const portText = listener.get("--port") ?? "8080";
+  if (!/^\d+$/.test(portText) || Number(portText) > 65535) usage("--port must be an integer from 0 to 65535.");
+  const host = listener.get("--host") ?? "127.0.0.1";
+  return { cmd, transport, host, port: Number(portText), configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
 }
 
 async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
@@ -189,7 +204,7 @@ async function main(): Promise<void> {
     process.stdout.write(readFileSync(new URL(`${name}/SKILL.md`, directory)));
     return;
   }
-  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection } = parseArguments(argv);
+  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, host, port } = parseArguments(argv);
   const configPath = explicitPath ?? discoverConfig(!cmd);
   const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
 
@@ -202,8 +217,10 @@ async function main(): Promise<void> {
       const result = await callConfiguredTool(cfg, name, tokens, {
         configPath, env: cfg.env, dryRun, registry, connection, stream: streamToStdout,
       });
-      if (result.content.length) {
-        const output = result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+      if (result.content.length || result.structuredContent !== undefined) {
+        const text = result.content.flatMap(block => block.type === "text" ? [block.text] : []);
+        const output = text.length && text.length === result.content.length ? text.join("\n")
+          : JSON.stringify(result.content.length ? result : result.structuredContent);
         const stream = result.isError ? process.stderr : process.stdout;
         await new Promise<void>(resolve => stream.write(output.endsWith("\n") ? output : output + "\n", () => resolve()));
       }
@@ -217,7 +234,18 @@ async function main(): Promise<void> {
       if (dryRun) {
         console.error("toolring: --dry-run enabled — tool calls will show what would run.");
       }
-      await runStdio(cfg, { configPath, env: cfg.env, dryRun, registry, registryPath });
+      const options = { configPath, env: cfg.env, dryRun, registry, registryPath };
+      if (transport === "http") {
+        const http = await serveHttp(cfg, options, host, port);
+        console.error(`toolring: listening on ${http.url}`);
+        const stop = () => {
+          process.off("SIGINT", stop);
+          process.off("SIGTERM", stop);
+          void http.close().then(() => process.exit(0));
+        };
+        process.once("SIGTERM", stop);
+        process.once("SIGINT", stop);
+      } else await runStdio(cfg, options);
       return;
     }
     case "validate": {

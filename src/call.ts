@@ -1,3 +1,5 @@
+import { prepareMcpServers, closeMcpServers } from "./mcp-servers.js";
+import { configDirectory } from "./modules.js";
 import { z } from "zod";
 import { commandToolSchema, type ToolSpec, moduleArgsSchema, moduleCallSchema, pipelineModuleAlias, prefixedName, type ToolringConfig } from "./config.js";
 import { prepareConnections } from "./connections.js";
@@ -5,7 +7,7 @@ import { buildZodShape, parseInput } from "./schema.js";
 import { parseToolTokens } from "./pipeline-io.js";
 import { stageDecision, planExternalCommand } from "./pipeline.js";
 import { preparePlanners } from "./command-plan.js";
-import { createToolHandler, type CreateServerOptions } from "./server.js";
+import { createToolHandler, packageVersion, type CreateServerOptions } from "./server.js";
 import type { StreamConsumer } from "./tool-stream.js";
 
 /** Wait for each stdout write before asking the handler for its next chunk. */
@@ -77,9 +79,14 @@ export async function callConfiguredTool(
     throw new Error(`Invalid arguments for "${name}": ${issues.join("; ")}`);
   }
   const preparedCommand = native && spec?.command ? planExternalCommand(cfg, planners.planCommand, name, spec.args) : undefined;
-  const invoke = createToolHandler(cfg, target, {
-    registry: opts.registry, configPath: opts.configPath, dryRun: opts.dryRun, stream: opts.stream,
-    env: opts.env ?? cfg.env, ...planners, preparedCommand,
-  }, connections);
-  return invoke(input.data);
+  const upstreams = prepareMcpServers(cfg, configDirectory(opts.configPath), packageVersion);
+  try {
+    const invoke = createToolHandler(cfg, target, {
+      upstreams, registry: opts.registry, configPath: opts.configPath, dryRun: opts.dryRun, stream: opts.stream,
+      env: opts.env ?? cfg.env, ...planners, preparedCommand,
+    }, connections);
+    return await invoke(input.data);
+  } finally {
+    await closeMcpServers(upstreams);
+  }
 }

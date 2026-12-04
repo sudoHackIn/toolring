@@ -74,6 +74,35 @@ Requires Node 18+.
 
 Run `toolring --version` to print the installed version.
 
+### Serve MCP over HTTP
+
+Run Toolring with your existing profile and point an MCP client at
+`http://127.0.0.1:8080/mcp`:
+
+```sh
+toolring serve ./my-tools.yaml --transport http
+```
+
+For a Pod or container, bind the listener to its network interface and route
+your Service to the selected port:
+
+```sh
+toolring serve /config/tools.yaml --transport http --host 0.0.0.0 --port 8080
+```
+
+A second Toolring can connect with `mcp-servers.sources.url` set to the Service
+URL, for example `http://sources:8080/mcp`. Each client has its own Streamable
+HTTP session. POST carries MCP messages, GET supports server events, and DELETE
+closes a session. Sessions with no open requests expire after 30 minutes.
+Sessions live in the serving process, so route a client's requests to the same
+replica. Reloading the profile updates all sessions in that process.
+
+The endpoint serves plain HTTP and accepts clients without credentials. Use
+your ingress for TLS and access control if needed. CLI and service clients
+can connect without an `Origin` header. Toolring validates a supplied origin
+against the listening address and port. The default transport for
+`toolring serve` is stdio.
+
 ### Project skills for agents
 
 Run `toolring skills` to list the bundled skill names, one per line.
@@ -394,6 +423,52 @@ object. TypeScript packages can generate this export during their own build usin
 The catalog returns those fields alongside the operation. See the
 [typed module example](docs/modules.ru.md). Use `tools/list` for the input
 schema published by the active profile.
+
+### Connect upstream MCP servers
+
+Add a named entry under `mcp-servers` for each upstream. Every tool it offers is
+available under that alias. This profile connects to a Streamable HTTP endpoint
+and allows a local `sort` stage:
+
+```yaml
+mcp-servers:
+  sources:
+    url: https://sources.example.org/mcp
+allow-unpublished-tools: true
+bash-policy:
+  external-commands: [sort]
+tools: []
+```
+
+Call `toolring_catalog` with `{"module":"sources"}` to read every page of the
+upstream's current tool list. Each entry includes the exact qualified `call`
+and upstream JSON `inputSchema`. For a server offering `run_bash`, these two
+requests show a direct call and a remote search followed by local sorting:
+
+```jsonl
+{"name":"toolring_call","arguments":{"call":"sources.run_bash","args":{"script":"rg --files deps"}}}
+{"name":"run_bash","arguments":{"script":"sources.run_bash --script 'rg --files deps' | sort"}}
+```
+
+The CLI accepts the same name, e.g. `toolring call sources.run_bash script='rg --files deps'`.
+A direct MCP call preserves the upstream result, including `structuredContent`,
+content blocks and `isError`. Pipelines consume the completed result using
+Toolring's usual text, JSON and `--field` rules. The upstream executes its own
+script under its own policy.
+
+Use `tool-policy` rules such as `{call: sources.run_bash, action: allow}` or
+`{call: sources.*, action: allow}` to control local access. With
+`allow-unpublished-tools: false` the catalog remains available and operators
+can publish selected operations using `tools[].call`. Only explicitly published
+tools get individual entries in the local MCP tool list. If `enabled-modules`
+is set, include each upstream alias you want to use.
+
+For a stdio upstream, replace the URL entry with
+`{command: toolring, args: [serve, ./sources.yaml]}`. The subprocess starts
+in the profile directory and accepts an optional `env` map. Each alias opens
+one client on first use and shares it across concurrent requests in that
+Toolring server. Startup, profile validation and dry runs work offline.
+Restart Toolring after changing the upstream settings.
 
 ### Call a module function directly with `toolring_call`
 
@@ -971,7 +1046,8 @@ for the raw executables the profile permits.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `allow-unpublished-tools` | boolean | `false` | Enable direct module exports in the CLI, `toolring_call`, and `run_bash` |
+| `mcp-servers` | map | — | Map aliases to Streamable HTTP (`url`) or stdio (`command`, optional `args` and `env`) servers. |
+| `allow-unpublished-tools` | boolean | `false` | Enable direct module exports and upstream MCP tools in the CLI, `toolring_call`, and `run_bash` |
 | `tool-policy` | object | omitted | Shared module operation rules and optional custom validators. |
 | `command-connections` | map | inferred | Select a connection by native command name. |
 | `call-policy` | object | omitted | Rules and default action for named module calls. An omitted policy permits calls reachable through the profile. |

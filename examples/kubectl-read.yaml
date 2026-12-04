@@ -1,0 +1,28 @@
+connections:
+  mobile:
+    module: k8s
+    context: staging
+    namespace: mobile
+
+bash-policy:
+  external-commands: [jq]
+
+tool-policy:
+  default: deny
+  rules:
+    - { call: k8s.get_pod, connection: mobile, action: allow }
+    - { call: k8s.list_pods, connection: mobile, action: allow }
+
+tools:
+  - name: pod
+    description: Read one pod from the mobile namespace
+    call: k8s.get_pod
+    connection: mobile
+    params: [{ name: name, required: true }]
+  - name: pods
+    description: List one page of pods from the mobile namespace
+    call: k8s.list_pods
+    connection: mobile
+    params:
+      - { name: labelSelector, description: Kubernetes label selector }
+      - { name: fieldSelector, description: Kubernetes field selector }

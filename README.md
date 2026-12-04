@@ -170,7 +170,7 @@ node bin/toolring.js call examples/git.yaml git_log repoPath=. count=3
 node bin/toolring.js call examples/node.yaml status service=api details=true
 ```
 
-Pass each parameter as `name=value`. Quote values with spaces. The CLI uses the
+Published tools accept `--name value`, `--name=value`, declared short aliases, and the existing `name=value` form. Quote values with spaces. Put the global `-f <profile>` before the tool name. After the name, `-f` is a tool flag. Use `--` before tool flags that overlap other global options. The CLI uses the
 declared parameter types, accepts `true` and `false` for booleans, and applies
 the tool's defaults to omitted optional parameters. You can also pass a single
 JSON object with typed values:
@@ -311,6 +311,8 @@ const result = await client.callTool(
 For an end-to-end package example, see [Author an internal npm module](#author-an-internal-npm-module).
 For an installable TypeScript module with seven Postgres MCP Pro operations, see the
 [PostgreSQL module](modules/postgres/README.md).
+For direct Kubernetes API access using an existing kubeconfig, see
+[Kubernetes connections](modules/k8s/README.md).
 
 Declare each custom alias under `modules`, then select a named export with
 `call: alias.function`. The source can be a relative file, an absolute file, or
@@ -850,12 +852,130 @@ Each group of external processes has a 30-second timeout and a combined
 256 KiB limit on captured stdout and stderr. Intermediate process pipes stream;
 published tool boundaries exchange UTF-8 text.
 
+### Module commands and external commands
+
+In a pipeline profile, Toolring discovers the `commandAdapters` exported by enabled
+modules. A Kubernetes connection makes `kubectl` available to `run_bash` and
+`toolring call`. Use the same command in either place:
+
+```sh
+# run_bash
+kubectl get pod api -n mobile -o json | jq .metadata.name
+
+# terminal (the surrounding shell runs jq)
+toolring call kubectl get pod api -n mobile -o json | jq .metadata.name
+```
+
+The [Kubernetes profile](examples/kubectl-read.yaml) publishes `k8s.get_pod` and
+`k8s.list_pods`. It selects the only Kubernetes connection automatically. With
+several connections, set `command-connections: {kubectl: mobile}`. The adapter
+checks explicit context, namespace and kubeconfig against that connection.
+Unsupported syntax, a conflicting selector, or an unpublished destination stops
+the call. For a local dry run, use:
+
+```sh
+node bin/toolring.js -f examples/kubectl-read.yaml --registry modules/k8s/registry.mjs --dry-run call kubectl get pod api -o json
+```
+
+The optional `--` after the command name forwards the remaining arguments
+verbatim, including flags that Toolring also recognizes. Place Toolring flags
+such as `--dry-run` before the command name in that form.
+
+Set `bash-policy: {external-commands: [jq]}` to allow `jq` with any arguments.
+An empty list enables pipelines consisting only of module commands and published
+tools (and direct calls if explicitly enabled). Each external stage is checked by
+executable name. Listing a module-owned command here still runs its adapter.
+The list governs raw external invocations through Toolring. Commands run directly
+in a system shell use that shell's credentials and permissions.
+
+A module exports a `commandAdapters` object keyed by executable name. Each
+`ModuleCommandAdapter<Parsed, Bound>` implements `parse({command, argv})`,
+`bind(parsed, settings)` and `operation(bound)`. The last method returns
+`{call, args}` with a local operation name. Toolring finds its unique published
+schema on the bound connection, applies defaults and authorizes the operation.
+The operation's handler implements the service call.
+
+### Tool policy and short flags
+
+Use `tool-policy.validators` for every admitted module operation, including
+direct calls to unpublished exports. Add `validators` to a rule to check
+only calls matching its operation, connection and arguments. A published
+`call` or `steps` tool can also declare `validators` directly. These run
+for each operation reached through that tool, including adapter dispatch.
+A direct module call uses the global and matching rule checks. Use
+`tool-policy.operations` for additional checks keyed by operation across routes.
+A declarative denial skips validators. A validator denial stops execution,
+and a confirmation requirement survives subsequent approvals. A repeated
+reference runs once per operation. Each validator receives
+`{call, connection, args}`. The same policy applies to named MCP tools, CLI
+calls, sequences, and module commands in a pipeline. The default is deny
+when a tool policy is supplied. Direct calls to unpublished exports additionally
+require `allow-unpublished-tools: true`.
+
+```yaml
+tool-policy:
+  default: deny
+  rules:
+    - call: jenkins.logs
+      connection: ci
+      action: allow
+      validators: ["./ci-policy.mjs#reviewFollow"]
+
+tools:
+  - name: jenkins_logs
+    description: Read a build log
+    call: jenkins.logs
+    connection: ci
+    params:
+      - { name: build, required: true }
+      - { name: follow, type: boolean, default: false, aliases: [-f] }
+```
+
+In `ci-policy.mjs`, next to the profile, export the policy function directly:
+
+```js
+export function reviewFollow({ connection, args }) {
+  return connection === "ci" && args.follow
+    ? { action: "confirm", reason: "Follow the live CI log" }
+    : { action: "allow" };
+}
+```
+
+For this profile, `toolring call jenkins_logs --build my-build -f` in the terminal and
+`jenkins_logs --build my-build -f` in an allowed Bash stage resolve to the MCP arguments
+`{"build":"my-build","follow":true}`. Each invocation evaluates the operation policy
+once before execution. A pipeline checks static calls before starting any stage and
+checks calls using `@stdin` when the input arrives. A dry run evaluates available arguments
+without prompting. The one-shot CLI stops if the decision requires confirmation.
+
+Node scripts can use the same one-shot dispatcher as the CLI. Pass the profile
+path when it contains relative module paths:
+
+```js
+import { readFile } from "node:fs/promises";
+import { parseConfig, callConfiguredTool } from "@sudohackin/toolring-mcp/client";
+
+const configPath = "./toolring.yaml";
+const profile = parseConfig(await readFile(configPath, "utf8"));
+const result = await callConfiguredTool(profile, "jenkins_logs", ["--build", "my-build"], { configPath });
+if (result.isError) throw new Error(JSON.stringify(result.content));
+```
+
+Existing profiles can keep their explicit `command-policies` adapters, backend
+choices, Bash argument rules, `call-policy` scope and `operation-policies`.
+When migrating, move operation rules and validators into `tool-policy`, replace
+explicit command parsers with module-owned adapters, and use `external-commands`
+for the raw executables the profile permits.
+
 ## Config reference
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `allow-unpublished-tools` | boolean | `false` | Enable direct module exports in the CLI, `toolring_call`, and `run_bash` |
+| `tool-policy` | object | omitted | Shared module operation rules and optional custom validators. |
+| `command-connections` | map | inferred | Select a connection by native command name. |
 | `call-policy` | object | omitted | Rules and default action for named module calls. An omitted policy permits calls reachable through the profile. |
+| `operation-policies` | object | omitted | Validators keyed by named module operation. |
 | `bash-policy` | object | omitted | Publish `run_bash` with pipeline stage rules and optional tool stdin bindings. |
 | `prefix` | string | — | Tool name prefix, e.g. `ffmpeg` → `ffmpeg_probe` |
 | `env` | map | — | Extra env vars for every spawned command |
@@ -892,6 +1012,7 @@ Choose exactly one of `command`, `handler`, `call`, and `steps` per tool.
 | `description` | string | auto | Agent-facing description |
 | `type` | `string\|number\|boolean` | `string` | Value type. Node tools also accept `"string[]"` for a nonempty array of strings. |
 | `required` | boolean | `false` | Agent must provide it |
+| `aliases` | array of strings | — | Published tool input flags such as `["-f"]`. Each short flag identifies one parameter in the tool. |
 | `flag` | string | — | Command-only. CLI flag, e.g. `-i` or `--format` |
 | `equalsForm` | boolean | `false` | Command-only. Emit `--flag=value` instead of `--flag value` |
 | `trueFlag` | string | — | Command-only. Token emitted when a boolean is true |

@@ -122,12 +122,16 @@ export const moduleCallSchema = z.object({
   connection: moduleAlias.optional(),
 }).strict();
 
+const policyValidators = z.array(z.string().regex(/^([^#]+\.m?js)#[A-Za-z_$][A-Za-z0-9_$]*$/u, "expected a policy file and export, e.g. ./policy.mjs#check")).min(1);
+
 const moduleToolSchema = nodeToolBase.merge(moduleCallSchema).extend({
+  validators: policyValidators.optional(),
   handler: z.never().optional(),
   steps: z.never().optional(),
 });
 
 const sequenceToolSchema = nodeToolBase.extend({
+  validators: policyValidators.optional(),
   handler: z.never().optional(),
   call: z.never().optional(),
   connection: z.never().optional(),
@@ -148,23 +152,28 @@ export const commandNamePattern = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u;
 export const stageNamePattern = new RegExp(`${commandNamePattern.source}|${moduleCallPattern.source}`, "u");
 // Zod records silently discard __proto__. Reject it before a condition or argument disappears.
 export const moduleArgsSchema = z.record(z.string().refine(key => key !== "__proto__", "unsupported argument name"), z.unknown());
+const callRule = moduleCallSchema.extend({
+  call: moduleCallSchema.shape.call.or(z.string().regex(/^[a-z][a-z0-9_]*\.\*$/, "must have the form module.*")),
+  action: policyAction,
+  "allowed-args": z.array(z.string().min(1)).optional(),
+  when: moduleArgsSchema.optional(),
+});
 const callPolicySchema = z.object({
   scope: z.enum(["all", callToolName]).optional(),
   default: policyAction.default("deny"),
-  rules: z.array(moduleCallSchema.extend({
-    call: moduleCallSchema.shape.call.or(z.string().regex(/^[a-z][a-z0-9_]*\.\*$/, "must have the form module.*")),
-    action: policyAction,
-    "allowed-args": z.array(z.string().min(1)).optional(),
-    when: moduleArgsSchema.optional(),
-  })).default([]),
+  rules: z.array(callRule).default([]),
 }).strict();
 
 const operationPoliciesSchema = z.record(z.string().regex(moduleCallPattern), z.object({
-    validators: z.array(z.string().regex(/^([^#]+\.m?js)#[A-Za-z_$][A-Za-z0-9_$]*$/u, "expected a policy file and export, e.g. ./policy.mjs#check")).min(1),
+    validators: policyValidators,
   }).strict());
 
 export const configSchema = z.object({
-  "tool-policy": callPolicySchema.omit({ scope: true }).extend({ operations: operationPoliciesSchema.optional() }).optional(),
+  "tool-policy": callPolicySchema.omit({ scope: true }).extend({
+    validators: policyValidators.optional(),
+    rules: z.array(callRule.extend({ validators: policyValidators.optional() })).default([]),
+    operations: operationPoliciesSchema.optional(),
+  }).optional(),
   "operation-policies": operationPoliciesSchema.optional(),
   "command-connections": z.record(z.string().regex(commandNamePattern), moduleAlias).optional(),
   "command-policies": z.record(z.string().regex(commandNamePattern), z.object({

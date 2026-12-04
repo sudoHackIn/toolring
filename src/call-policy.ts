@@ -25,13 +25,13 @@ export function commandAction(policy: NonNullable<CommandToolSpec["command-polic
   return selectAction(policy.rules.filter(rule => matchesArgs(rule.when, args, rule.action, pending)), policy.default);
 }
 
-export function moduleAction(policy: Policy, call: ModuleCall, args: Record<string, unknown>, pending?: ReadonlySet<string> | null) {
+export function matchingRules<R extends Policy["rules"][number]>(policy: { rules: R[] }, call: ModuleCall, args: Record<string, unknown>, pending?: ReadonlySet<string> | null) {
   // Select by name first so an argument or connection mismatch cannot reopen a wildcard grant.
   const exact = policy.rules.filter(rule => rule.call === call.call);
   const [alias] = splitModuleCall(call.call);
   const candidates = exact.length ? exact : policy.rules.filter(rule => rule.call === `${alias}.*`);
   const keys = Object.keys(args);
-  const matches = candidates.filter(rule => {
+  return candidates.filter(rule => {
     if (rule.connection !== undefined && rule.connection !== call.connection) return false;
     const allowed = rule["allowed-args"];
     // null means stdin will supply the entire argument object.
@@ -40,7 +40,10 @@ export function moduleAction(policy: Policy, call: ModuleCall, args: Record<stri
     if (allowed && rule.action === "deny" && pending && [...pending].some(key => !allowed.includes(key))) return false;
     return matchesArgs(rule.when ?? {}, args, rule.action, pending);
   });
-  return selectAction(matches, policy.default);
+}
+
+export function moduleAction(policy: Policy, call: ModuleCall, args: Record<string, unknown>, pending?: ReadonlySet<string> | null) {
+  return selectAction(matchingRules(policy, call, args, pending), policy.default);
 }
 
 /** Decide the whole request before any step opens a connection or executes. */

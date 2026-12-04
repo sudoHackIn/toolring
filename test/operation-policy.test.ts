@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { callConfiguredTool } from "../src/call.js";
 import { parseConfig } from "../src/config.js";
 import { createServer } from "../src/server.js";
 import type { OperationValidation } from "../src/module-contract.js";
@@ -140,4 +141,43 @@ test("operation policy sees the same finalized call once across MCP, Bash, adapt
   assert.throws(() => parseConfig(JSON.stringify({ tools: [{ ...config.tools[0],
     params: [{ name: "a", aliases: ["-f"] }, { name: "b", aliases: ["-f"] }],
   }] }), registry), /duplicate flag alias/);
+});
+
+test("global, matching rule and published tool validators compose per operation", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "toolring-policy-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "checks.mjs");
+  await writeFile(file, `
+    export const seen = [];
+    export function global({call}) { seen.push("global:" + call); return {action: "allow"}; }
+    export function rule() { seen.push("rule"); return {action: "allow"}; }
+    export function local() { seen.push("local"); return {action: "deny"}; }
+  `);
+  const { seen }: { seen: string[] } = await import(pathToFileURL(file).href);
+  const registry = new Map([["service", async () => ({ read() { return "ok"; }, other() { return "ok"; } })]]);
+  const ref = (key: string) => "./checks.mjs#" + key;
+  const cfg = parseConfig(JSON.stringify({
+    "allow-unpublished-tools": true,
+    "tool-policy": {
+      default: "allow", validators: [ref("global")],
+      rules: [
+        {call: "service.read", when: {key: "checked"}, action: "allow", validators: [ref("rule")]},
+        {call: "service.read", when: {key: "blocked"}, action: "deny"},
+      ],
+    },
+    tools: [{name: "lookup", call: "service.read", description: "Lookup", params: [{name: "key"}],
+      validators: [ref("global"), ref("local")]}],
+  }), registry);
+  const run = (name: string, key: string) => callConfiguredTool(cfg, name, ["key=" + key],
+    {registry, configPath: path.join(dir, "profile.yaml")});
+  assert.ok((await run("lookup", "checked")).isError);
+  assert.deepEqual(seen.splice(0), ["global:service.read", "rule", "local"]);
+  assert.ok((await run("lookup", "other")).isError);
+  assert.deepEqual(seen.splice(0), ["global:service.read", "local"]);
+  assert.ok((await run("lookup", "blocked")).isError);
+  assert.deepEqual(seen, []);
+  assert.ok(!(await run("service.read", "checked")).isError);
+  assert.deepEqual(seen.splice(0), ["global:service.read", "rule"]);
+  assert.ok(!(await run("service.other", "other")).isError);
+  assert.deepEqual(seen, ["global:service.other"]);
 });

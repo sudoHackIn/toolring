@@ -276,7 +276,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     let preparedCommand: CommandPlan | undefined;
     let operationReview: string[] | undefined;
     let verdict = decision;
-    if (decision.action !== "deny" && !invocation.stdinArgs.length && (!tool || tool.input === "none")) {
+    if (decision.action !== "deny" && tool?.policy !== "deny" && !invocation.stdinArgs.length && (!tool || tool.input === "none")) {
       try {
         preparedCommand = planStageCommand(cfg, opts.planCommand, command, argv, tool);
         operationReview = await reviewTarget(opts.reviewOperations, tool?.target, tool?.args ?? {}, preparedCommand);

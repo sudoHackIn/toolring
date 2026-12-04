@@ -1,0 +1,85 @@
+connections:
+  k8s_read:
+    module: k8s
+
+tools:
+  - name: k8s_list_pods
+    description: List one page of pods in the connection namespace
+    call: k8s.list_pods
+    connection: k8s_read
+    params: &list_params
+      - &label_selector { name: labelSelector, description: "Kubernetes label selector, such as app=checkout" }
+      - &field_selector { name: fieldSelector, description: Field selector supported by the Kubernetes resource }
+      - &limit { name: limit, type: number, default: 50, description: Maximum objects per page (1 to 200) }
+      - &continue_token { name: continueToken, description: Value from metadata.continue in the previous page with the same filters and limit }
+
+  - name: k8s_get_pod
+    description: Read a pod by name, including its spec and status
+    call: k8s.get_pod
+    connection: k8s_read
+    params: &resource_params
+      - &resource_name { name: name, required: true, description: Name of the resource in the connection namespace }
+
+  - name: k8s_get_pod_logs
+    description: Read the tail of logs from a pod container
+    call: k8s.get_pod_logs
+    connection: k8s_read
+    params:
+      - { name: name, required: true, description: Pod name }
+      - { name: container, description: Container to read. Optional for a pod with a single container }
+      - { name: tailLines, type: number, default: 100, description: Lines from the end of the log (0 to 1000 or -1 for no line limit) }
+      - { name: limitBytes, type: number, default: 65536, description: Maximum bytes requested from the server (0 uses 65536) }
+      - { name: sinceSeconds, type: number, description: Only read logs newer than this many seconds }
+      - { name: previous, type: boolean, description: Read logs from the previous terminated container instance }
+      - { name: timestamps, type: boolean, description: Include timestamps }
+
+  - name: k8s_list_deployments
+    description: List one page of deployments in the connection namespace
+    call: k8s.list_deployments
+    connection: k8s_read
+    params: *list_params
+
+  - name: k8s_get_deployment
+    description: Read a deployment by name, including its rollout status
+    call: k8s.get_deployment
+    connection: k8s_read
+    params: *resource_params
+
+  - name: k8s_list_services
+    description: List one page of services in the connection namespace
+    call: k8s.list_services
+    connection: k8s_read
+    params: *list_params
+
+  - name: k8s_get_service
+    description: Read a service by name, including its selector and ports
+    call: k8s.get_service
+    connection: k8s_read
+    params: *resource_params
+
+  - name: k8s_list_events
+    description: List one page of events in the connection namespace
+    call: k8s.list_events
+    connection: k8s_read
+    params: *list_params
+
+  - name: k8s_get_object
+    description: Read a namespaced Kubernetes object by API version, kind and name, including custom resources
+    call: k8s.get_object
+    connection: k8s_read
+    params:
+      - &api_version { name: apiVersion, required: true, description: "Kubernetes API version, such as networking.istio.io/v1" }
+      - &kind { name: kind, required: true, description: "Kubernetes manifest kind, such as VirtualService" }
+      - *resource_name
+
+  - name: k8s_list_objects
+    description: List one page of a namespaced Kubernetes kind, including custom resources
+    call: k8s.list_objects
+    connection: k8s_read
+    params:
+      - *api_version
+      - *kind
+      - *label_selector
+      - *field_selector
+      - *limit
+      - *continue_token

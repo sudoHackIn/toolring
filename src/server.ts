@@ -261,7 +261,7 @@ type ExecutionOptions = PreparedOptions & {
 
 function createNodeHandler(
   cfg: ToolringConfig, name: string, calls: readonly (ModuleCall | { handler: string })[], sequence: boolean,
-  opts: ExecutionOptions, connections: ReadonlyMap<string, PreparedConnection>,
+  opts: ExecutionOptions, connections: ReadonlyMap<string, PreparedConnection>, toolValidators?: string[],
 ) {
   const configDir = configDirectory(opts.configPath);
   const registry = opts.registry ?? builtinModules;
@@ -273,7 +273,7 @@ function createNodeHandler(
     if (moduleTargets.length) {
       try {
         const confirm = opts.confirm ?? (invocation => confirmInvocation(invocation, opts.server, request));
-        const reasons = opts.operationReview ?? await opts.reviewOperations(moduleTargets, args);
+        const reasons = opts.operationReview ?? await opts.reviewOperations(moduleTargets, args, toolValidators);
         await authorizeCalls(enforcePolicy ? policy : undefined, moduleTargets, args, confirm, opts.dryRun, reasons);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
@@ -320,7 +320,8 @@ export function createToolHandler(
     };
   }
   const calls = spec.handler === undefined ? moduleCalls(spec) : [{ handler: spec.handler }];
-  return createNodeHandler(cfg, prefixedName(cfg, spec), calls, spec.steps !== undefined, opts, connections);
+  return createNodeHandler(cfg, prefixedName(cfg, spec), calls, spec.steps !== undefined, opts, connections,
+    "validators" in spec ? spec.validators : undefined);
 }
 
 function prepareTools(

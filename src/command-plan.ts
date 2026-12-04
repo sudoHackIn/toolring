@@ -1,7 +1,7 @@
 import type { PreparedConnection } from "./connections.js";
 import path from "node:path";
 import { z } from "zod";
-import { moduleAction, type Action } from "./call-policy.js";
+import { matchingRules, moduleAction, selectAction, type Action } from "./call-policy.js";
 import {
   bashToolName, commandNamePattern, effectiveCallPolicy, managementToolNames, moduleCalls, operationPolicies,
   prefixedName, type ModuleCall, type ToolSpec, type ToolringConfig,
@@ -23,13 +23,16 @@ export interface CommandPlan {
 
 export type CommandPlanner = (command: string, argv: string[]) => CommandPlan;
 
-export type ReviewOperations = (calls: readonly ModuleCall[], args: Record<string, unknown>) => Promise<string[]>;
+export type ReviewOperations = (calls: readonly ModuleCall[], args: Record<string, unknown>, toolValidators?: readonly string[]) => Promise<string[]>;
 
 export function reviewTarget(review: ReviewOperations, target: ToolSpec | ModuleCall | undefined,
   args: Record<string, unknown>, command?: CommandPlan) {
-  if (command?.target.kind === "module") return review(moduleCalls(command.target.tool), command.target.args);
+  if (command?.target.kind === "module") {
+    target = command.target.tool;
+    args = command.target.args;
+  }
   if (!target) return [];
-  return review("name" in target ? moduleCalls(target) : [target], args);
+  return review("name" in target ? moduleCalls(target) : [target], args, "validators" in target ? target.validators : undefined);
 }
 
 function member(exports: Record<string, unknown>, group: string, key: string): unknown {
@@ -126,28 +129,47 @@ export async function preparePlanners(
     return validators;
   }
 
-  const operations = new Map<string, { ref: string; validate: OperationValidator }[]>();
-  for (const [call, policy] of Object.entries(operationPolicies(cfg))) {
+  const toolPolicy = cfg["tool-policy"];
+  const operations = operationPolicies(cfg);
+  for (const call of Object.keys(operations)) {
     const [module, operation] = splitModuleCall(call);
     const exports = await load(module);
     if (!Object.hasOwn(exports, operation) || typeof exports[operation] !== "function") {
       throw new Error(`Unknown operation "${call}" in the configured operation validators.`);
     }
-    const validators = [];
-    for (const ref of policy.validators) {
-      const [file, key] = ref.split("#");
-      const filename = path.resolve(configDirectory(opts.configPath), file);
-      const exports = await fileModuleLoader(filename)();
-      const validate = exports[key];
-      if (typeof validate !== "function") throw new Error(`Policy file "${filename}" must export function "${key}" for ${call}.`);
-      validators.push({ ref, validate: validate as OperationValidator });
-    }
-    operations.set(call, validators);
   }
-  const reviewOperations: ReviewOperations = async (calls, args) => {
+  const validators = new Map<string, OperationValidator>();
+  const refs = [
+    ...(toolPolicy?.validators ?? []),
+    ...(toolPolicy?.rules.flatMap(rule => rule.validators ?? []) ?? []),
+    ...Object.values(operations).flatMap(policy => policy.validators),
+    ...cfg.tools.flatMap(tool => "validators" in tool ? tool.validators ?? [] : []),
+  ];
+  for (const ref of new Set(refs)) {
+    const [file, key] = ref.split("#");
+    const filename = path.resolve(configDirectory(opts.configPath), file);
+    const exports = await fileModuleLoader(filename)();
+    if (typeof exports[key] !== "function") throw new Error(`Policy file "${filename}" must export function "${key}".`);
+    validators.set(ref, exports[key] as OperationValidator);
+  }
+  const reviewOperations: ReviewOperations = async (calls, args, toolValidators = []) => {
     const reasons: string[] = [];
-    for (const { call, connection } of calls) {
-      for (const { ref, validate } of operations.get(call) ?? []) {
+    const checks = calls.map(target => {
+      const rules = toolPolicy ? matchingRules(toolPolicy, target, args) : [];
+      if (toolPolicy && selectAction(rules, toolPolicy.default) === "deny") {
+        throw new Error(`Call policy denied ${target.call} with these arguments and connection.`);
+      }
+      const refs = new Set([
+        ...(toolPolicy?.validators ?? []),
+        ...rules.flatMap(rule => rule.validators ?? []),
+        ...(operations[target.call]?.validators ?? []),
+        ...toolValidators,
+      ]);
+      return { target, refs };
+    });
+    for (const { target: { call, connection }, refs } of checks) {
+      for (const ref of refs) {
+        const validate = validators.get(ref)!;
         const verdict = await validate(structuredClone({ call, connection, args }), {
           async getClient() {
             const bound = connection && connections.get(connection);

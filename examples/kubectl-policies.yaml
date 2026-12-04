@@ -1,0 +1,82 @@
+# Проверка из корня собранного репозитория:
+# toolring validate examples/kubectl-policies.yaml
+modules:
+  k8s: ../modules/k8s/dist/index.js
+
+connections:
+  mobile:
+    module: k8s
+    context: staging
+    namespace: mobile
+
+# В пайпе «kubectl get pod api | jq .metadata.name» kubectl разбирает
+# модуль k8s, а внешний jq разрешён с любыми аргументами.
+bash-policy:
+  external-commands: [jq]
+
+tool-policy:
+  default: deny
+  rules:
+    - call: k8s.get_pod_logs
+      connection: mobile
+      action: allow
+      validators: ["./k8s-write-policy.mjs#podOfApi"]
+    - call: k8s.patch_deployment
+      connection: mobile
+      action: allow
+      validators: &write_checks ["./k8s-write-policy.mjs#writeTarget"]
+    - call: k8s.patch_configmap
+      connection: mobile
+      action: allow
+      validators: *write_checks
+    # Читать один pod по имени можно через подключение mobile.
+    - call: k8s.get_pod
+      connection: mobile
+      action: allow
+
+    # Исключения для той же операции. Имя pod берётся из аргументов
+    # операции после разбора CLI. В when используется точное совпадение.
+    - call: k8s.get_pod
+      connection: mobile
+      when: { name: billing }
+      action: confirm
+
+    - call: k8s.get_pod
+      connection: mobile
+      when: { name: payroll }
+      action: deny
+
+# Публикуем и чтение одного pod, и список. Для списка выше нет разрешения,
+# поэтому запрос всех pod остановится на default: deny.
+tools:
+  - name: pod
+    description: Прочитать один pod по имени
+    call: k8s.get_pod
+    connection: mobile
+    params: [{ name: name, required: true }]
+
+  - name: pods
+    description: Получить список pod
+    call: k8s.list_pods
+    connection: mobile
+
+  - name: patch_deployment
+    description: Изменить разрешённый Deployment
+    call: k8s.patch_deployment
+    connection: mobile
+    params: &patch_params
+      - { name: name, required: true }
+      - { name: patch, required: true }
+  - name: patch_configmap
+    description: Изменить разрешённую ConfigMap
+    call: k8s.patch_configmap
+    connection: mobile
+    params: *patch_params
+
+  - name: pod_logs
+    description: Логи Pod, которым управляет Deployment/api
+    call: k8s.get_pod_logs
+    connection: mobile
+    params:
+      - { name: name, required: true }
+      - { name: tailLines, type: number }

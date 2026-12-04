@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { ensureWebCrypto } from "./web-crypto.js";
 import { isIPv6 } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ToolringConfig } from "./config.js";
@@ -29,6 +30,7 @@ function reject(res: ServerResponse, status: number, message: string) {
 }
 
 export async function serveHttp(cfg: ToolringConfig, opts: CreateServerOptions, host: string, port: number) {
+  ensureWebCrypto();
   const runtime = await prepareServerRuntime(cfg, opts);
   // Register the first peer before listen so invalid tool registrations fail at startup.
   let firstPeer: ReturnType<typeof runtime.openSession> | undefined = runtime.openSession();

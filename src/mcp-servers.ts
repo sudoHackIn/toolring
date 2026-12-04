@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ensureWebCrypto } from "./web-crypto.js";
 import type { ToolringConfig } from "./config.js";
 
 type Settings = NonNullable<ToolringConfig["mcp-servers"]>[string];
@@ -26,6 +27,7 @@ export class McpUpstream {
 
   private connect() {
     if (this.session) return this.session;
+    if ("url" in this.settings) ensureWebCrypto();
     const transport = "url" in this.settings
       ? new StreamableHTTPClientTransport(new URL(this.settings.url))
       : new StdioClientTransport({ ...this.settings, cwd: this.cwd });

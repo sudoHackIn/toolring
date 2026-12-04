@@ -1122,19 +1122,20 @@ on all three OSes.
 
 ### Publishing the CLI and PostgreSQL module
 
-Run **Actions → Release → Run workflow** on `main` to build and test both packages.
-Download the `npm-packages` artifact for the two tested tarballs.
+Run **Actions → Release → Run workflow** on `main` to build and test all three release packages.
+Download the `npm-packages` artifact for the three tested tarballs.
 
 For a change to any workspace package, run `pnpm changeset`, choose the
 release type and commit the generated Markdown file with the change.
 Run `pnpm version:packages` to apply pending changesets. The CLI, catalog
-generator, and PostgreSQL module share one version; the command also updates
+generator, PostgreSQL module, and Kubernetes module share one version. The command also updates
 the MCP bundle manifest and writes each package's changelog.
 
 Commit the version changes on `main` and push the matching tag (for example,
 `git tag v0.9.2 && git push origin v0.9.2`). The tag workflow publishes
-`@sudohackin/toolring-mcp` and `@sudohackin/toolring-postgres` to npm using OIDC and
-attaches both tested tarballs to the GitHub Release. Configure the npm trusted
+`@sudohackin/toolring-mcp`, `@sudohackin/toolring-postgres`, and
+`@sudohackin/toolring-k8s` to npm using OIDC and
+attaches the three tested tarballs to the GitHub Release. Configure the npm trusted
 publisher for each package with repository `sudoHackIn/toolring` and workflow
 `release.yml`. If one publish job fails, rerun failed jobs to retry that package. Stable versions receive the `latest` dist-tag and prereleases
 receive `next`.

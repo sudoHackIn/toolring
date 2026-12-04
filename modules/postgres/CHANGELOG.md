@@ -1,5 +1,15 @@
 # @sudohackin/toolring-postgres
 
+## 0.10.0
+
+### Minor Changes
+
+- 66d3431: Run psql-style query commands through the bound PostgreSQL module and apply the published SQL operation's policies.
+
+### Patch Changes
+
+- 41ae917: Declare modules directly in YAML using relative paths, absolute paths, or npm package names. Project packages take precedence over global npm installations. Select module aliases per profile with `enabled-modules`, inspect dormant policy rules, and invoke enabled module exports directly from `toolring call`. The guarded PostgreSQL profile explicitly enables its module.
+
 ## 0.9.2
 
 ### Patch Changes

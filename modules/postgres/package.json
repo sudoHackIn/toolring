@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-postgres",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "description": "Native TypeScript operations from Postgres MCP Pro for toolring",
   "type": "module",
   "license": "MIT",

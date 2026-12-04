@@ -26,6 +26,7 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           test "$(node -p "require('./modules/postgres/package.json').version")" = "$version"
+          test "$(node -p "require('./modules/k8s/package.json').version")" = "$version"
           if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Release tag must be v$version"
             exit 1
@@ -38,18 +39,21 @@ jobs:
 
       - run: pnpm --filter @sudohackin/toolring-postgres test:integration
 
-      - name: Pack and test the installed CLI and PostgreSQL module
+      - name: Pack and test the installed CLI and both service modules
         run: |
           packages="$RUNNER_TEMP/packages"
           mkdir "$packages"
           npm pack --ignore-scripts --pack-destination "$packages"
           pnpm --filter @sudohackin/toolring-postgres pack --pack-destination "$packages"
-          npm install --prefix "$RUNNER_TEMP/smoke" "$packages"/sudohackin-toolring-mcp-*.tgz "$packages"/sudohackin-toolring-postgres-*.tgz
+          pnpm --filter @sudohackin/toolring-k8s pack --pack-destination "$packages"
+          npm install --prefix "$RUNNER_TEMP/smoke" "$packages"/*.tgz
           installed="$RUNNER_TEMP/smoke/node_modules"
           cli="$installed/.bin/toolring"
           version=$(node -p "require('./package.json').version")
           test "$("$cli" --version)" = "$version"
           "$cli" validate examples/pipeline.yaml
+          k8s="$installed/@sudohackin/toolring-k8s"
+          "$cli" validate "$k8s/profile.yaml" --registry "$k8s/registry.mjs"
           pg="$installed/@sudohackin/toolring-postgres"
           "$cli" validate "$pg/profile.yaml" --registry "$pg/registry.mjs"
 
@@ -64,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tarball: [sudohackin-toolring-mcp, sudohackin-toolring-postgres]
+        tarball: [sudohackin-toolring-mcp, sudohackin-toolring-postgres, sudohackin-toolring-k8s]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -108,4 +112,5 @@ jobs:
           files: |
             sudohackin-toolring-mcp-*.tgz
             sudohackin-toolring-postgres-*.tgz
+            sudohackin-toolring-k8s-*.tgz
           fail_on_unmatched_files: true

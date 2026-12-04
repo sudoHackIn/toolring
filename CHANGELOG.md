@@ -1,5 +1,19 @@
 # @sudohackin/toolring-mcp
 
+## 0.10.0
+
+### Minor Changes
+
+- 9890ee0: Plan command execution through module parsers, connection binding and custom validators.
+  Support kubectl get through the external executable or a published Kubernetes operation.
+
+  Discover module-owned commands, bind connections and apply a shared tool policy across entry points. Support name-only grants for external commands.
+
+- 66d3431: Accept published tool flags and short parameter aliases in the CLI and Bash runner. Apply named module operation validators across direct, adapted and piped calls.
+- 41ae917: Declare modules directly in YAML using relative paths, absolute paths, or npm package names. Project packages take precedence over global npm installations. Select module aliases per profile with `enabled-modules`, inspect dormant policy rules, and invoke enabled module exports directly from `toolring call`. The guarded PostgreSQL profile explicitly enables its module.
+- 41ae917: Discover the nearest toolring.yaml within the current Git worktree and accept an explicit policy path with -f.
+- 41ae917: Stream async iterable results from Node.js handlers directly to stdout in `toolring call`, including binary output and long-running shell pipelines.
+
 ## 0.9.2
 
 ### Patch Changes

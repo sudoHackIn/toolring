@@ -1,5 +1,12 @@
 # @sudohackin/toolring-mcp
 
+## 0.12.0
+
+### Minor Changes
+
+- face54d: Serve MCP over HTTPS with `--tls-cert` and `--tls-key`. Add `--tls-ca` to require a trusted client certificate.
+  Use `--tls-key-passphrase-file` for an encrypted server private key.
+
 ## 0.11.0
 
 ### Minor Changes

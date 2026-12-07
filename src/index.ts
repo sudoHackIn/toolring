@@ -42,6 +42,9 @@ function usage(error?: string): never {
   toolring skills [name]                   List project skills or print a named SKILL.md
   toolring [-f <file>] serve [--transport stdio|http] [--host <host>] [--port <port>] [--dry-run]
       Start an MCP server on stdio (default) or Streamable HTTP at /mcp (default 127.0.0.1:8080).
+      --tls-cert <file> --tls-key <file>   Serve HTTPS with a PEM certificate chain and private key.
+      --tls-key-passphrase-file <file>   Read the encrypted private key's passphrase from a UTF-8 file.
+      --tls-ca <file>   Require client certificates signed by a CA in this PEM bundle.
   toolring [-f <file>] validate              Validate a config file
   toolring [-f <file>] inspect               Show the tools that would be exposed
   toolring [-f <file>] call <tool> [name=value ...] [--dry-run]
@@ -117,7 +120,7 @@ function parseArguments(argv: string[]) {
       if (connection !== undefined) usage("--connection can be specified only once.");
       connection = arg === "--connection" ? argv[i++] : arg.slice("--connection=".length);
       if (!connection || connection.startsWith("-")) usage("--connection requires a connection alias.");
-    } else if (!afterTool && /^--(transport|host|port)(=|$)/.test(arg)) {
+    } else if (!afterTool && /^--(transport|host|port|tls-cert|tls-key|tls-ca|tls-key-passphrase-file)(=|$)/.test(arg)) {
       const [key] = arg.split("=", 1);
       const value = arg === key ? argv[i++] : arg.slice(key.length + 1);
       if (!value || value.startsWith("-") || listener.has(key)) usage(`${key} requires one value.`);
@@ -155,10 +158,19 @@ function parseArguments(argv: string[]) {
   const transport = listener.get("--transport") ?? "stdio";
   if (transport !== "stdio" && transport !== "http") usage("--transport must be stdio or http.");
   if (transport !== "http" && (listener.has("--port") || listener.has("--host"))) usage("--host and --port require --transport http.");
+  const cert = listener.get("--tls-cert");
+  const key = listener.get("--tls-key");
+  const ca = listener.get("--tls-ca");
+  const passphraseFile = listener.get("--tls-key-passphrase-file");
+  if (cert || key || ca || passphraseFile) {
+    if (transport !== "http") usage("TLS options require --transport http.");
+    if (!cert || !key) usage("TLS requires both --tls-cert and --tls-key.");
+  }
+  const tls = cert && key ? { cert, key, ca, passphraseFile } : undefined;
   const portText = listener.get("--port") ?? "8080";
   if (!/^\d+$/.test(portText) || Number(portText) > 65535) usage("--port must be an integer from 0 to 65535.");
   const host = listener.get("--host") ?? "127.0.0.1";
-  return { cmd, transport, host, port: Number(portText), configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
+  return { cmd, transport, host, port: Number(portText), tls, configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
 }
 
 async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
@@ -204,7 +216,7 @@ async function main(): Promise<void> {
     process.stdout.write(readFileSync(new URL(`${name}/SKILL.md`, directory)));
     return;
   }
-  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, host, port } = parseArguments(argv);
+  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, host, port, tls } = parseArguments(argv);
   const configPath = explicitPath ?? discoverConfig(!cmd);
   const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
 
@@ -236,7 +248,7 @@ async function main(): Promise<void> {
       }
       const options = { configPath, env: cfg.env, dryRun, registry, registryPath };
       if (transport === "http") {
-        const http = await serveHttp(cfg, options, host, port);
+        const http = await serveHttp(cfg, options, host, port, tls);
         console.error(`toolring: listening on ${http.url}`);
         const stop = () => {
           process.off("SIGINT", stop);

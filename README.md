@@ -97,11 +97,22 @@ closes a session. Sessions with no open requests expire after 30 minutes.
 Sessions live in the serving process, so route a client's requests to the same
 replica. Reloading the profile updates all sessions in that process.
 
-The endpoint serves plain HTTP and accepts clients without credentials. Use
-your ingress for TLS and access control if needed. CLI and service clients
-can connect without an `Origin` header. Toolring validates a supplied origin
-against the listening address and port. The default transport for
-`toolring serve` is stdio.
+By default the HTTP endpoint accepts clients over plain HTTP. To serve HTTPS,
+pass the server certificate chain and its matching private key as PEM files.
+Add `--tls-ca` to require a client certificate signed by a CA in the supplied
+PEM bundle (mutual TLS). For an encrypted server key, add
+`--tls-key-passphrase-file /run/secrets/server-key-password`. Toolring reads
+the password from this UTF-8 file at startup and strips one trailing LF or CRLF.
+
+```sh
+toolring serve ./my-tools.yaml --transport http --port 8443 \
+  --tls-cert ./server.crt --tls-key ./server.key --tls-ca ./client-ca.pem
+```
+
+This serves `https://127.0.0.1:8443/mcp`. Relative TLS paths resolve from the
+working directory. CLI and service clients can connect without an `Origin`
+header. Toolring validates a supplied origin against the listener's scheme,
+address and port. The default transport for `toolring serve` is stdio.
 
 ### Project skills for agents
 

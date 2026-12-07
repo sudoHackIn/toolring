@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { ensureWebCrypto } from "./web-crypto.js";
 import { isIPv6 } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -9,19 +11,20 @@ import { prepareServerRuntime, type CreateServerOptions } from "./server.js";
 const idleMs = 30 * 60_000;
 const loopbackHosts = ["127.0.0.1", "localhost", "[::1]"];
 
-function authority(host: string, port: number) {
-  return (isIPv6(host) ? `[${host}]` : host) + (port === 80 ? "" : `:${port}`);
+function authority(host: string, port: number, protocol: string) {
+  const defaultPort = protocol === "https" ? 443 : 80;
+  return (isIPv6(host) ? `[${host}]` : host) + (port === defaultPort ? "" : `:${port}`);
 }
 
-function validRequestOrigin(req: IncomingMessage, bindHost: string) {
+function validRequestOrigin(req: IncomingMessage, bindHost: string, protocol: string) {
   const port = req.socket.localPort!;
   const host = req.headers.host;
   const loopback = loopbackHosts.includes(isIPv6(bindHost) ? `[${bindHost}]` : bindHost);
   const hosts = loopback ? loopbackHosts : [bindHost, req.socket.localAddress!];
-  const allowed = hosts.map(name => authority(name, port));
+  const allowed = hosts.map(name => authority(name, port, protocol));
   if (loopback && !allowed.includes(host ?? "")) return false;
   const origin = req.headers.origin;
-  return origin === undefined || allowed.some(name => origin === `http://${name}`);
+  return origin === undefined || allowed.some(name => origin === `${protocol}://${name}`);
 }
 
 function reject(res: ServerResponse, status: number, message: string) {
@@ -29,8 +32,20 @@ function reject(res: ServerResponse, status: number, message: string) {
   res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }));
 }
 
-export async function serveHttp(cfg: ToolringConfig, opts: CreateServerOptions, host: string, port: number) {
+export async function serveHttp(
+  cfg: ToolringConfig, opts: CreateServerOptions, host: string, port: number,
+  tls?: { cert: string; key: string; ca?: string; passphraseFile?: string },
+) {
   ensureWebCrypto();
+  const protocol = tls ? "https" : "http";
+  const http = tls ? createHttpsServer({
+    cert: readFileSync(tls.cert),
+    key: readFileSync(tls.key),
+    passphrase: tls.passphraseFile === undefined ? undefined : readFileSync(tls.passphraseFile, "utf8").replace(/\r?\n$/, ""),
+    ca: tls.ca === undefined ? undefined : readFileSync(tls.ca),
+    requestCert: tls.ca !== undefined,
+    rejectUnauthorized: true,
+  }) : createServer();
   const runtime = await prepareServerRuntime(cfg, opts);
   // Register the first peer before listen so invalid tool registrations fail at startup.
   let firstPeer: ReturnType<typeof runtime.openSession> | undefined = runtime.openSession();
@@ -69,9 +84,9 @@ export async function serveHttp(cfg: ToolringConfig, opts: CreateServerOptions, 
     return session;
   }
 
-  const http = createServer(async (req, res) => {
+  http.on("request", async (req: IncomingMessage, res: ServerResponse) => {
     if (req.url?.split("?")[0] !== "/mcp") return reject(res, 404, "Unknown endpoint.");
-    if (!validRequestOrigin(req, host)) return reject(res, 403, "Invalid Host or Origin.");
+    if (!validRequestOrigin(req, host, protocol)) return reject(res, 403, "Invalid Host or Origin.");
     if (!["GET", "POST", "DELETE"].includes(req.method ?? "")) {
       res.setHeader("Allow", "GET, POST, DELETE");
       return reject(res, 405, "Method not allowed.");
@@ -96,7 +111,7 @@ export async function serveHttp(cfg: ToolringConfig, opts: CreateServerOptions, 
   const address = http.address();
   if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
   return {
-    url: `http://${authority(host, address.port)}/mcp`,
+    url: `${protocol}://${authority(host, address.port, protocol)}/mcp`,
     async close() {
       const stopped = new Promise<void>(resolve => http.close(() => resolve()));
       http.closeAllConnections();

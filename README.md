@@ -877,9 +877,31 @@ example, the Jenkins profile accepts the following:
 The runner resolves `$JOB` or `${JOB}` in argument positions before checking
 the whole pipeline. It passes those same argv values to the executor. A
 different job fails the example profile's exact-argv rule. Names must be
-literal commands. Variable lookup uses only the supplied `vars` object.
+literal commands. The optional `vars` object supplies initial local variables.
 Double quotes preserve a single argument, including an empty string or
 spaces. Single quotes and an escaped dollar sign preserve the literal dollar.
+
+Each `run_bash` call has its own working directory and local variables. Use a
+standalone assignment such as `JOB=$(lookup_job); build_job --name "$JOB"`.
+The substitution runs once. Later references reuse its value. Local assignments
+can supply arguments to tools and processes. The child process environment
+continues to come from the server profile.
+
+To let a caller change directories, allow `cd` in the profile alongside the
+external commands it may run. For example:
+
+```sh
+cd "$PROJECT"; REV=$(git rev-parse HEAD); printf '%s: %s\n' "$PWD" "$REV"
+```
+
+The configured shell runs its own `cd`. After success, Toolring reads its
+logical and physical directories and starts subsequent external processes
+there. A failed `cd` preserves the previous directory. A substitution inherits
+the current directory and variables and has its own scope for changes. State
+changes in a stage joined by `|` are local to that stage. A separate child
+such as `bash -c 'cd /tmp'` also has its own directory. Published tools keep
+their configured execution context; pass `"$PWD"` as an argument to one that
+accepts a directory.
 
 Use `"$(...)"` inside an argument to capture the output of a permitted pipeline.
 For example, `jenkins_build --job "$(jenkins_info --job mobile/app --field fullName)"`
@@ -948,9 +970,20 @@ configured to consume a JSON object. A missing path is an error, including
 when the next tool would otherwise accept an empty value. External commands
 receive their own flags verbatim.
 
-Supported shell syntax includes literal words, single and double quotes,
-backslash escapes, and up to 32 stages separated by unquoted pipes.
-Redirects, shell lists, assignments and backtick substitutions are unsupported.
+Use `;` to run pipelines in sequence, for example
+`printf '%s\n' first; printf '%s\n' second`. Each pipeline starts with empty
+stdin. Toolring concatenates their output in execution order, up to 256 KiB.
+By default, an external pipeline's nonzero exit status allows the next pipeline
+to run, and the final pipeline determines success. Pass `stopOnError: true`
+alongside `script` to stop at the first failed external pipeline, including
+inside `$(...)`. Policy denials, declined approvals,
+MCP tool errors, cancellation and runner limits stop the sequence.
+The entire list goes through preflight before execution, including lists inside
+`$(...)`. Quote or escape a semicolon to pass it as part of an argument.
+
+Supported syntax includes literal words, single and double quotes, backslash
+escapes and up to 32 stages across the request. Redirects, `&&`, `||`,
+command-prefixed environment assignments (`X=value command`) and backtick substitutions are unsupported.
 The runner supplies each validated word as a separate shell argument.
 Each group of external processes has a 30-second timeout and a combined
 256 KiB limit on captured stdout and stderr. Intermediate process pipes stream;

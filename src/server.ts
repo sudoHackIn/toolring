@@ -415,18 +415,19 @@ class ConfiguredServer extends McpServer {
       }
       if (cfg["bash-policy"]) {
         this.tools.push(this.registerTool(bashToolName, {
-          description: 'Run a pipeline of permitted commands and tools. Use "$(command | filter)" in an argument to insert output from another permitted pipeline. Use an unquoted @stdin argument to insert one line from the preceding stage. Pass tool arguments as --name VALUE or one quoted JSON object. Use --field /path to pipe one value, or repeated --field alias=/path to pipe a JSON object.'
+          description: 'Run permitted commands and tools. Use | to pipe output and ; to run pipelines in order. Use NAME=value for a request-local variable. An allowed cd changes the working directory for later external commands. Use "$(command | filter)" in an argument to insert output from another permitted pipeline. Use an unquoted @stdin argument to insert one line from the preceding stage. Pass tool arguments as --name VALUE or one quoted JSON object. Use --field /path to pipe one value, or repeated --field alias=/path to pipe a JSON object.'
             + (cfg["allow-unpublished-tools"] ? " Use module.function from toolring_catalog to invoke a module directly. Its flags pass strings; use JSON for other types. Add --connection ALIAS for a bound call." : ""),
           inputSchema: z.object({
             script: z.string().min(1).max(64_000),
+            stopOnError: z.boolean().optional().describe("Stop a semicolon-separated sequence on the first nonzero external pipeline status, including inside $(...). Defaults to false."),
             dryRun: z.boolean().optional().describe("Preview stage policy decisions without executing commands or requesting approval."),
             vars: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(64_000))
               .optional().describe("Explicit string variables for pipeline arguments. Resolved before policy checks."),
           }).strict(),
-        }, async ({ script, vars, dryRun }, request) => {
+        }, async ({ script, vars, dryRun, stopOnError }, request) => {
           try {
             return await runPipeline(cfg, script, {
-              dryRun: opts.dryRun || dryRun, env: opts.env, signal: request.signal, vars, registry: opts.registry ?? builtinModules,
+              dryRun: opts.dryRun || dryRun, stopOnError, env: opts.env, signal: request.signal, vars, registry: opts.registry ?? builtinModules,
               confirm: plan => confirmInvocation(plan, this.server, request),
               planCommand: opts.planCommand, reviewOperations: opts.reviewOperations, nativeCommands: opts.nativeCommands,
               invoke: (target, args, confirm, pipeOutput, stream, preparedCommand, operationReview) => {

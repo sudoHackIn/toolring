@@ -1,12 +1,22 @@
 import { spawn } from "node:child_process";
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { PipelineStage } from "./pipeline-parser.js";
 import { pipelineOutputLimit } from "./tool-stream.js";
 
+export class PipelineExitError extends Error {
+  constructor(readonly code: number, readonly stdout: Buffer, readonly stderr: string) {
+    super(`Bash pipeline exited with ${code}: ${stderr.trim()}`);
+  }
+}
+
+function isBash(shell: string) {
+  return /^bash(?:\.exe)?$/i.test(basename(shell));
+}
+
 /** Only integer offsets enter shell source. Command names and arguments are positional parameters. */
 function shellArgs(shell: string, stages: PipelineStage[]) {
-  const bash = /^bash(?:\.exe)?$/i.test(basename(shell));
+  const bash = isBash(shell);
   const args: string[] = [];
   const commands = stages.map(({ command, argv }, index) => {
     const start = args.length + 1;
@@ -52,12 +62,37 @@ function shellArgs(shell: string, stages: PipelineStage[]) {
 
 export function runBashProcesses(
   stages: PipelineStage[], input: Buffer | AsyncIterable<Buffer>, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  stopSource?: () => void, shell = "bash",
+  stopSource?: () => void, shell = "bash", cwd?: string,
 ): Promise<Buffer> {
+  return runShell(shell, shellArgs(shell, stages), input, env, signal, cwd, stopSource);
+}
+
+/** Return the shell's logical PWD and the physical directory for the next spawn, separately from cd's stdout. */
+export async function runShellCd(argv: string[], env: NodeJS.ProcessEnv, signal: AbortSignal, cwd: string, shell = "bash") {
+  const flags = isBash(shell) ? ["--noprofile", "--norc", "-p"] : [];
+  // Some shells unset OLDPWD at startup even when it is present in the environment.
+  const previous = env.OLDPWD;
+  const pwd = process.platform === "win32" ? "pwd -W" : "pwd -P";
+  const script = (previous === undefined ? "" : 'OLDPWD=$1; shift\n') + 'cd "$@" && printf \'\\000%s\\000\' "$PWD" && ' + pwd;
+  const args = [...flags, "-c", script, "run_bash", ...(previous === undefined ? [] : [previous]), ...argv];
+  const result = await runShell(shell, args, Buffer.alloc(0), env, signal, cwd);
+  const marker = result.indexOf(0);
+  const end = result.indexOf(0, marker + 1);
+  const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const logical = decode.decode(result.subarray(marker + 1, end));
+  const directory = decode.decode(result.subarray(end + 1, -1)); // Strip only pwd's terminating LF.
+  if (marker < 0 || end < 0 || result.at(-1) !== 10 || !isAbsolute(directory) || directory.includes("\0")) {
+    throw new Error("The shell did not report its working directory.");
+  }
+  return { directory, logical, stdout: result.subarray(0, marker) };
+}
+
+function runShell(shell: string, args: string[], input: Buffer | AsyncIterable<Buffer>, env: NodeJS.ProcessEnv,
+  signal: AbortSignal, cwd?: string, stopSource?: () => void): Promise<Buffer> {
   signal.throwIfAborted();
   const grouped = process.platform !== "win32";
-  const child = spawn(shell, shellArgs(shell, stages), {
-    env, detached: grouped, stdio: ["pipe", "pipe", "pipe"],
+  const child = spawn(shell, args, {
+    cwd, env, detached: grouped, stdio: ["pipe", "pipe", "pipe"],
   });
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
@@ -99,7 +134,8 @@ export function runBashProcesses(
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Error(`Bash pipeline exited with ${code ?? termSignal}: ${Buffer.concat(stderr).toString().trim()}`));
+      else if (code === null) reject(new Error(`Bash pipeline exited with ${termSignal}: ${Buffer.concat(stderr).toString().trim()}`));
+      else if (code !== 0) reject(new PipelineExitError(code, Buffer.concat(stdout), Buffer.concat(stderr).toString()));
       else resolve(Buffer.concat(stdout));
     });
     if (Buffer.isBuffer(input)) child.stdin.end(input);

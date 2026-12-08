@@ -1,3 +1,4 @@
+import path from "node:path";
 import { evaluateWhen, parseWhenArgs } from "./bash-when.js";
 import { argumentMismatch, commandMismatch, guardMismatch, type ArgumentPattern } from "./argv-policy.js";
 import { z } from "zod";
@@ -11,7 +12,7 @@ import { commandAction, moduleAction, selectAction, type Action } from "./call-p
 import { buildZodShape, parseInput } from "./schema.js";
 import { parsePipeline, stdinMarker, type PipelineStage, type WordPart } from "./pipeline-parser.js";
 import { collectOutput, pipelineOutputLimit, type StreamConsumer } from "./tool-stream.js";
-import { runBashProcesses } from "./bash-process.js";
+import { PipelineExitError, runBashProcesses, runShellCd } from "./bash-process.js";
 import { reviewTarget, type CommandPlan, type CommandPlanner, type ReviewOperations } from "./command-plan.js";
 import { buildArgv } from "./executor.js";
 import { parseToolTokens, pipeToolOutput } from "./pipeline-io.js";
@@ -119,6 +120,7 @@ interface PipelineOptions {
   signal: AbortSignal;
   vars?: Record<string, string>;
   dryRun?: boolean;
+  stopOnError?: boolean;
   env?: Record<string, string>;
   confirm: (plan: Record<string, unknown>) => Promise<void>;
   invoke: (target: ToolTarget, args: Record<string, unknown>, confirm: PipelineOptions["confirm"], pipeOutput: boolean, stream?: StreamConsumer, preparedCommand?: CommandPlan, operationReview?: string[]) => Promise<CallToolResult>;
@@ -129,18 +131,24 @@ interface ArgumentBinding {
   parts?: WordPart[]; // absent for @stdin
 }
 
-function substitutionValue(output: Buffer, quoted: boolean) {
-  let end = output.length;
-  while (end && output[end - 1] === 10) end--;
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output.subarray(0, end));
-  if (text.includes("\0")) throw new Error("NUL is invalid in a command substitution.");
-  if (!quoted && (!text || /[\s*?\[]/.test(text))) {
-    throw new Error('Double-quote "$(…)" to pass the output as a single argument.');
-  }
-  return text;
+interface PipelineScope {
+  cwd: string;
+  pwd: string;
+  previousCwd?: string;
+  variables: Map<string, string>;
 }
 
-async function bindArguments(argv: string[], bindings: ArgumentBinding[], data: Buffer,
+function childScope(scope: PipelineScope): PipelineScope {
+  return { ...scope, variables: new Map(scope.variables) };
+}
+
+function substitutionValue(output: Buffer) {
+  let end = output.length;
+  while (end && output[end - 1] === 10) end--;
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output.subarray(0, end));
+}
+
+async function bindArguments(argv: string[], bindings: ArgumentBinding[], data: Buffer, scope: PipelineScope, assignment: boolean,
   capture: (stages: PipelineStage[]) => Promise<Buffer>) {
   if (!bindings.length) return argv;
   const resolved = [...argv];
@@ -155,7 +163,17 @@ async function bindArguments(argv: string[], bindings: ArgumentBinding[], data: 
     let value = "";
     if (parts) {
       for (const part of parts) {
-        value += checkSize(typeof part === "string" ? part : substitutionValue(await capture(part.stages), part.quoted));
+        if (typeof part === "string") {
+          value += checkSize(part);
+          continue;
+        }
+        const text = "variable" in part ? scope.variables.get(part.variable) : substitutionValue(await capture(part.stages));
+        if (text === undefined) throw new Error(`Undefined pipeline variable "${part.source}".`);
+        if (text.includes("\0")) throw new Error("NUL is invalid in an argument.");
+        if (!assignment && !part.quoted && (!text || /[\s*?\[]/.test(text))) {
+          throw new Error(`Double-quote ${part.source} to pass its value as a single argument.`);
+        }
+        value += checkSize(text);
       }
     } else {
       line ??= readLine(data);
@@ -274,15 +292,15 @@ function processStage(stage: PipelineStage & { preparedCommand?: CommandPlan }) 
   return { command: stage.command, argv: target?.kind === "process" ? target.argv : stage.argv };
 }
 
-function isStaticProcess(stage: { tool?: ToolStage; bindings: ArgumentBinding[]; preparedCommand?: CommandPlan }) {
-  return !stage.tool && !stage.bindings.length && stage.preparedCommand?.target.kind !== "module";
+function isStaticProcess(stage: { confirmInDirectory: boolean; builtin?: string; tool?: ToolStage; bindings: ArgumentBinding[]; preparedCommand?: CommandPlan }) {
+  return !stage.confirmInDirectory && !stage.builtin && !stage.tool && !stage.bindings.length && stage.preparedCommand?.target.kind !== "module";
 }
 
 export async function runPipeline(cfg: ToolringConfig, script: string, opts: PipelineOptions): Promise<CallToolResult> {
   if (!cfg["bash-policy"]) throw new Error("run_bash is disabled.");
   const policy = cfg["bash-policy"];
   const tools = new Map(cfg.tools.map(spec => [prefixedName(cfg, spec), spec]));
-  const prepareStage = async (stage: PipelineStage, index: number, location: string) => {
+  const prepareStage = async (stage: PipelineStage, index: number, location: string, directoryMayChange: boolean) => {
     const { command, argv } = stage;
     if (managementToolNames.has(command) || command === bashToolName || command === "toolring_help" && !tools.has(command)) {
       throw new Error(`Management tool "${command}" cannot be a pipeline stage.`);
@@ -293,7 +311,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     if (problem) throw new Error(`Stage "${command}": ${problem}.`);
     if (alias && !cfg["allow-unpublished-tools"]) throw new Error("Direct module calls require allow-unpublished-tools: true.");
     const spec = tools.get(command) ?? (alias ? { name: command } : undefined);
-    if (!spec && !commandNamePattern.test(command)) throw new Error(`Expected a bare command name at stage ${index + 1}.`);
+    if (!stage.assignment && !spec && !commandNamePattern.test(command)) throw new Error(`Expected a bare command name at stage ${index + 1}.`);
     const slots = [...(stage.stdinArgs ?? []), ...(stage.substitutions?.keys() ?? [])].sort((a, b) => a - b);
     const invocation = spec ? parseToolTokens(spec, argv, slots) : { argv, fields: [], stdinArgs: slots };
     if (invocation.stdinArgs.length !== slots.length) throw new Error("Dynamic tool arguments require a named parameter.");
@@ -301,7 +319,10 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     const stdinArgs = bindings.filter(binding => !binding.parts).map(binding => binding.index);
     const substitutions = new Set(bindings.filter(binding => binding.parts).map(binding => binding.index));
     const managed = owned || !!spec;
-    const decision = stageDecision(policy, managed, command, invocation.argv, invocation.stdinArgs, substitutions);
+    const builtin = stage.assignment ? "assignment" : command === "cd" && !managed ? "cd" : undefined;
+    const decision = stage.assignment
+      ? { action: "allow" as const, source: "assignment", reason: "Assign a request-local variable" }
+      : stageDecision(policy, managed, command, invocation.argv, invocation.stdinArgs, substitutions);
     let target: ToolTarget | undefined;
     if (spec && decision.action !== "deny") {
       if ("params" in spec) target = spec;
@@ -316,7 +337,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     let preparedCommand: CommandPlan | undefined;
     let operationReview: string[] | undefined;
     let verdict = decision;
-    if (decision.action !== "deny" && tool?.policy !== "deny" && !invocation.stdinArgs.length && (!tool || tool.input === "none")) {
+    if (!stage.assignment && decision.action !== "deny" && tool?.policy !== "deny" && !invocation.stdinArgs.length && (!tool || tool.input === "none")) {
       try {
         preparedCommand = planStageCommand(cfg, opts.planCommand, command, argv, tool);
         operationReview = await reviewTarget(opts.reviewOperations, tool?.target, tool?.args ?? {}, preparedCommand);
@@ -327,24 +348,31 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
         verdict = { action: "deny", source: "command-policy", reason: error instanceof Error ? error.message : String(error) };
       }
     }
-    return { command, managed, ...invocation, stdinArgs, bindings, location, ...verdict, kind: spec || owned ? "tool" : "process", tool, preparedCommand, operationReview };
+    const confirmInDirectory = directoryMayChange && !spec && preparedCommand?.target.kind !== "module" && verdict.action === "confirm";
+    return { command, confirmInDirectory, assignment: stage.assignment, builtin, separatorBefore: stage.separatorBefore, managed, ...invocation, stdinArgs, bindings, location, ...verdict, kind: builtin ?? (spec || owned ? "tool" : "process"), tool, preparedCommand, operationReview };
   };
   type PreparedStage = Awaited<ReturnType<typeof prepareStage>>;
   const allStages: PreparedStage[] = [];
-  const groups = new Map<PipelineStage[], PreparedStage[]>();
-  async function prepareGroup(parsed: PipelineStage[], scope: string) {
-    const stages: PreparedStage[] = [];
-    groups.set(parsed, stages);
+  const groups = new Map<PipelineStage[], PreparedStage[][]>();
+  async function prepareGroup(parsed: PipelineStage[], scope: string, directoryMayChange = false) {
+    let pipeline: PreparedStage[] = [];
+    const pipelines = [pipeline];
+    groups.set(parsed, pipelines);
     for (const [i, stage] of parsed.entries()) {
       const location = scope + (i + 1);
       for (const [index, parts] of stage.substitutions ?? []) {
         let ordinal = 0;
         for (const part of parts) {
-          if (typeof part !== "string") await prepareGroup(part.stages, `${location} (arg ${index + 1}, substitution ${++ordinal}) / `);
+          if (typeof part !== "string" && "stages" in part) await prepareGroup(part.stages, `${location} (arg ${index + 1}, substitution ${++ordinal}) / `, directoryMayChange);
         }
       }
-      const prepared = await prepareStage(stage, i, location);
-      stages.push(prepared);
+      if (stage.separatorBefore === ";") {
+        pipeline = [];
+        pipelines.push(pipeline);
+      }
+      const prepared = await prepareStage(stage, pipeline.length, location, directoryMayChange);
+      if (prepared.builtin === "cd" && !pipeline.length && (!parsed[i + 1] || parsed[i + 1].separatorBefore)) directoryMayChange = true;
+      pipeline.push(prepared);
       allStages.push(prepared);
     }
   }
@@ -359,7 +387,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
       reasons.push(`${"params" in tool.target ? "published tool" : "module call"} policy: ${tool.policy}`);
     }
     if (action === "pending") reasons.push(bindings.some(binding => binding.parts)
-      ? "final arguments depend on command substitution" : "final arguments depend on the previous stage's stdout");
+      ? "final arguments depend on a variable or command substitution" : "final arguments depend on the previous stage's stdout");
     const argv = [...stage.argv];
     for (const { index, parts } of bindings) {
       if (parts) argv[index] = argv[index].slice(0, -stdinMarker.length) + parts.map(part =>
@@ -376,7 +404,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
   });
   const denied = plan.findIndex(stage => stage.action === "deny");
   if (opts.dryRun) {
-    const lines = plan.map(stage => `${stage.location}. ${stage.command} (${stage.kind}): ${stage.action} — ${stage.reason}`);
+    const lines = plan.map(stage => `${stage.location}. ${stage.separatorBefore ? "; " : ""}${stage.command} (${stage.kind}): ${stage.action} — ${stage.reason}`);
     return { ...(denied >= 0 && { isError: true }), structuredContent: { dryRun: true, stages: plan },
       content: [{ type: "text", text: ["[DRY RUN]", ...lines].join("\n") }] };
   }
@@ -384,21 +412,73 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     isError: true, structuredContent: { stages: plan },
     content: [{ type: "text", text: `Pipeline denied at stage ${plan[denied].location} (${plan[denied].command}). ${plan[denied].reason}` }],
   };
-  const needsStaticApproval = allStages.some(stage => !stage.bindings.length && (!stage.tool || stage.tool.input === "none")
+  const needsStaticApproval = allStages.some(stage => !stage.confirmInDirectory && !stage.bindings.length && (!stage.tool || stage.tool.input === "none")
     && (stage.action === "confirm" || stage.tool?.policy === "confirm"));
   if (needsStaticApproval) await opts.confirm({ stages: plan });
-  async function executeGroup(parsed: PipelineStage[], capture: true): Promise<Buffer>;
-  async function executeGroup(parsed: PipelineStage[], capture: false): Promise<CallToolResult>;
-  async function executeGroup(parsed: PipelineStage[], capture: boolean): Promise<CallToolResult | Buffer> {
-    const stages = groups.get(parsed)!;
+  const initialCwd = process.cwd();
+  const env = { ...process.env, ...opts.env };
+  // Command lookup belongs to the profile. cd changes file operands, not the
+  // meaning of relative entries in the server's executable search path.
+  if (env.PATH !== undefined) env.PATH = env.PATH.split(path.delimiter).map(dir => path.isAbsolute(dir) ? dir : path.resolve(initialCwd, dir)).join(path.delimiter);
+  const shell = policy.shell?.includes(path.sep) || policy.shell?.includes("/") ? path.resolve(initialCwd, policy.shell) : policy.shell;
+  const initialScope: PipelineScope = {
+    cwd: initialCwd, pwd: initialCwd, previousCwd: env.OLDPWD, variables: new Map([["PWD", initialCwd], ...Object.entries(opts.vars ?? {})]),
+  };
+
+  async function executeGroup(parsed: PipelineStage[], scope: PipelineScope, capture: true, assignmentExit?: (error?: PipelineExitError) => void): Promise<Buffer>;
+  async function executeGroup(parsed: PipelineStage[], scope: PipelineScope, capture: false): Promise<CallToolResult>;
+  async function executeGroup(parsed: PipelineStage[], scope: PipelineScope, capture: boolean, assignmentExit?: (error?: PipelineExitError) => void): Promise<CallToolResult | Buffer> {
+    const pipelines = groups.get(parsed)!;
+    if (pipelines.length === 1 && !assignmentExit) return executePipeline(pipelines[0], scope, capture);
+    let lastFailure: PipelineExitError | undefined;
+    async function* outputs() {
+      for (const stages of pipelines) {
+        lastFailure = undefined;
+        yield await executePipeline(stages, scope, true, error => { lastFailure = error; });
+        if (lastFailure && opts.stopOnError) break;
+      }
+    }
+    const output = await collectOutput(outputs());
+    assignmentExit?.(lastFailure);
+    if (lastFailure && (!assignmentExit || opts.stopOnError)) {
+      const error = lastFailure.message;
+      throw new Error(output.length ? `${error}\nstdout:\n${output.toString("utf8")}` : error);
+    }
+    return capture ? output : { content: [{ type: "text", text: output.toString("utf8") }] };
+  }
+  async function executePipeline(stages: PreparedStage[], scope: PipelineScope, capture: true, recordExit?: (error: PipelineExitError) => void): Promise<Buffer>;
+  async function executePipeline(stages: PreparedStage[], scope: PipelineScope, capture: boolean): Promise<CallToolResult | Buffer>;
+  async function executePipeline(stages: PreparedStage[], scope: PipelineScope, capture: boolean, recordExit?: (error: PipelineExitError) => void): Promise<CallToolResult | Buffer> {
     let data: Buffer = Buffer.alloc(0);
-    for (let i = 0; i < stages.length;) {
+    let i = 0;
+    const processEnv = { ...env, PWD: scope.pwd, OLDPWD: scope.previousCwd };
+    function processFailure(error: unknown): Buffer {
+      if (!recordExit || !(error instanceof PipelineExitError)) throw error;
+      recordExit(error);
+      // Only the last stage's stdout is output of this pipeline.
+      const output = i === stages.length ? error.stdout : Buffer.alloc(0);
+      i = stages.length;
+      return output;
+    }
+    function runProcesses(group: PipelineStage[], input: Buffer | AsyncIterable<Buffer>, stopSource?: () => void) {
+      return runBashProcesses(group, input, processEnv, opts.signal, stopSource, shell, scope.cwd).catch(processFailure);
+    }
+    while (i < stages.length) {
       opts.signal.throwIfAborted();
       const start = i;
       const stage = stages[i++];
       try {
         const dynamic = stage.bindings.length > 0;
-        const argv = await bindArguments(stage.argv, stage.bindings, data, nested => executeGroup(nested, true));
+        let assignmentFailure: PipelineExitError | undefined;
+        const saveExit = stage.assignment ? (error?: PipelineExitError) => { assignmentFailure = error; } : undefined;
+        const argv = await bindArguments(stage.argv, stage.bindings, data, scope, !!stage.assignment,
+          nested => executeGroup(nested, childScope(scope), true, saveExit));
+        if (stage.assignment) {
+          if (stages.length === 1) scope.variables.set(stage.assignment, argv[0]);
+          data = Buffer.alloc(0);
+          if (assignmentFailure) data = processFailure(new PipelineExitError(assignmentFailure.code, data, assignmentFailure.stderr));
+          continue;
+        }
         const { action, reason } = dynamic ? stageDecision(policy, stage.managed, stage.command, argv) : stage;
         if (action === "deny") throw new Error(`Pipeline policy denied the resolved arguments. ${reason}`);
         let target = stage.tool?.target;
@@ -426,7 +506,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
             while (i < stages.length && isStaticProcess(stages[i])) i++;
             data = firstProcess === i
               ? await collectOutput(chunks)
-              : await runBashProcesses(stages.slice(firstProcess, i).map(processStage), chunks, { ...process.env, ...opts.env }, opts.signal, stopSource, policy.shell);
+              : await runProcesses(stages.slice(firstProcess, i).map(processStage), chunks, stopSource);
             streamed = true;
           } : undefined;
           const result = await opts.invoke(target, args, needsApproval ? async () => {} : opts.confirm, pipeOutput, consume, prepared, review);
@@ -439,13 +519,27 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
           }
           data = Buffer.from(text);
         } else {
-          if (dynamic && (action === "confirm" || prepared?.action === "confirm")) {
-            await opts.confirm({ command: stage.command, argv, target: prepared?.target, reasons: prepared?.reasons });
+          if (stage.confirmInDirectory || dynamic && (action === "confirm" || prepared?.action === "confirm")) {
+            await opts.confirm({ command: stage.command, cwd: scope.cwd, argv, target: prepared?.target, reasons: prepared?.reasons });
           }
           opts.signal.throwIfAborted();
+          if (stage.builtin === "cd") {
+            const cdArgs = prepared?.target.kind === "process" ? prepared.target.argv : argv;
+            data = await runShellCd(cdArgs, processEnv, opts.signal, scope.cwd, shell).then(({ directory, logical, stdout }) => {
+              if (stages.length === 1) {
+                scope.variables.set("OLDPWD", scope.pwd);
+                scope.variables.set("PWD", logical);
+                scope.previousCwd = scope.pwd;
+                scope.pwd = logical;
+                scope.cwd = directory;
+              }
+              return stdout;
+            }).catch(processFailure);
+            continue;
+          }
           while (i < stages.length && isStaticProcess(stages[i])) i++;
           const group = [processStage({ command: stage.command, argv, preparedCommand: prepared }), ...stages.slice(start + 1, i).map(processStage)];
-          data = await runBashProcesses(group, stage.stdinArgs.length ? Buffer.alloc(0) : data, { ...process.env, ...opts.env }, opts.signal, undefined, policy.shell);
+          data = await runProcesses(group, stage.stdinArgs.length ? Buffer.alloc(0) : data);
         }
       } catch (error) {
         throw new Error(`Pipeline stage ${stage.location} (${stages.slice(start, i).map(s => s.command).join(" | ")}): ${error instanceof Error ? error.message : String(error)}`);
@@ -453,5 +547,5 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     }
     return capture ? data : { content: [{ type: "text", text: data.toString("utf8") }] };
   }
-  return executeGroup(root, false);
+  return executeGroup(root, initialScope, false);
 }

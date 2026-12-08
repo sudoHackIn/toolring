@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { readFile, writeFile, mkdtemp, rm, symlink } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -17,14 +17,14 @@ test("parse literal argv, including quotes, empty words, escaped whitespace and 
     { command: "jq", argv: ["-r", ".items[] | .name"] }, { command: "c", argv: ["ab", "", "a b", "x;y", "a|b"] },
   ]);
   assert.deepEqual(parsePipeline('c "a\\qb" \\\n d')[0].argv, ["a\\qb", "d"]);
-  for (const script of ["", "| c", "c | ", "c || d", "c && d", "c; d", "c > out", 'c "$var"',
+  for (const script of ["", "| c", "c | ", "c || d", "c && d", "; c", "c;; d", "c; | d", "c | ; d", "c > out", 'c "$var"',
     "c *.txt", "c `x`", "c 'open", 'c "open', "c \\", "c\nd", "/bin/c", "A=x cmd", "c \0"]) {
     assert.throws(() => parsePipeline(script), Error, script);
   }
 });
 
 test("command substitution parses only argument expressions and shares the stage limit", () => {
-  for (const script of ["$(c) arg", 'c "$( )"', "c $(x", "c $(x; y)", "c $(x > y)", "c $(x && y)", "c `x`"]) {
+  for (const script of ["$(c) arg", 'c "$( )"', "c $(x", "c $(x;; y)", "c $(x > y)", "c $(x && y)", "c `x`"]) {
     assert.throws(() => parsePipeline(script), Error, script);
   }
   assert.throws(() => parsePipeline("c $(".repeat(32) + "c" + ")".repeat(32)), /32 stages/);
@@ -76,7 +76,7 @@ async function fixture(t: TestContext, config = JSON.stringify(profile), options
 
 test("all static stages, argv rules and published tool policies are checked before the first side effect", async t => {
   const { calls, run } = await fixture(t);
-  for (const script of ["tap | tr a-z bad", "tap | missing", "tap | toolring_call", "tap | run_bash", "tap ; tap"]) {
+  for (const script of ["tap | tr a-z bad", "tap | missing", "tap | toolring_call", "tap | run_bash", "tap ; missing"]) {
     assert.ok((await run(script)).isError, script);
   }
   const deniedProfile = { ...profile, "call-policy": {
@@ -86,6 +86,109 @@ test("all static stages, argv rules and published tool policies are checked befo
   assert.ok((await other.run("tap | build_job")).isError);
   assert.deepEqual(other.calls, []);
   assert.deepEqual(calls, []);
+});
+
+test("semicolon lists preflight later pipelines and keep each pipeline's stdin separate", async t => {
+  const { client, run, calls, prompts } = await fixture(t);
+  for (const script of ["tap; build_job --name @stdin", 'tap; build_job --name "$(missing)"', "tap; approve; missing"]) {
+    assert.ok((await run(script)).isError, script);
+  }
+  const preview = await client.callTool({ name: "run_bash", arguments: { script: "tap; approve", dryRun: true } });
+  const { stages } = preview.structuredContent as { stages: { command: string; separatorBefore?: string }[] };
+  assert.deepEqual(stages.map(s => [s.separatorBefore, s.command]), [[undefined, "tap"], [";", "approve"]]);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(prompts, []);
+  assert.ok((await run("tap; approve")).isError);
+  assert.deepEqual(calls, []);
+  const result = await run('build_job --name "a;b"; build_job --name c\\;d;');
+  assert.deepEqual(result.content, [{ type: "text", text: "a;bc;d" }]);
+  assert.deepEqual(calls, ["a;b", "c;d"]);
+  assert.throws(() => parsePipeline("tap;".repeat(33)), /32 stages/);
+});
+
+test("semicolons join pipeline outputs in order, including inside substitutions", { skip: process.platform === "win32" }, async t => {
+  const { run } = await fixture(t);
+  for (const [script, expected] of [
+    ['printf a | tr a-z A-Z; printf b | tr a-z A-Z', "AB"],
+    ['printf X; tr a-z A-Z', "X"],
+    ['printf %s "$(printf a; printf b;)"; printf c', "abc"],
+  ]) assert.deepEqual((await run(script)).content, [{ type: "text", text: expected }], script);
+});
+
+test("semicolon lists continue after process exit but stop on denied resolved arguments", { skip: process.platform === "win32" }, async t => {
+  const { calls, run } = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { "allowed-commands": ["false", "printf"] } }));
+  const ok = await run('false; printf ok');
+  assert.ok(!ok.isError);
+  assert.deepEqual(ok.content, [{ type: "text", text: "ok" }]);
+  assert.deepEqual((await run('printf %s "$(false; printf inner)"')).content, [{ type: "text", text: "inner" }]);
+  const lastFailed = await run("printf before; false");
+  assert.ok(lastFailed.isError);
+  assert.match(JSON.stringify(lastFailed.content), /exited with 1.*before/);
+  assert.ok((await run('build_job --name "$(printf private)"; tap')).isError);
+  assert.deepEqual(calls, []);
+});
+
+test("stopOnError controls semicolon sequences per call, including in substitutions", { skip: process.platform === "win32" }, async t => {
+  const { client, calls } = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { "allowed-commands": ["false", "cat", "printf"] } }));
+  const run = (script: string, stopOnError: boolean) => client.callTool({ name: "run_bash", arguments: { script, stopOnError } });
+  for (const script of ["printf before; false | cat; tap", 'build_job --name "$(false; tap)"; tap']) {
+    const failed = await run(script, true);
+    assert.ok(failed.isError);
+    assert.match(JSON.stringify(failed.content), /exited with 1/);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await run("false; tap", false)).content, [{ type: "text", text: "published job" }]);
+  assert.deepEqual((await run("printf ok; tap", true)).content, [{ type: "text", text: "okpublished job" }]);
+  assert.deepEqual(calls, ["tap", "tap"]);
+});
+
+test("assignments bind once per request and keep substitution scopes and argument boundaries", async t => {
+  const { run, calls } = await fixture(t);
+  const script = 'X=$(tap); Y="$X; literal"; build_job --name "$Y"; build_job --name "$(X=inner; build_job --name "$X")"; build_job --name "$X"';
+  assert.deepEqual((await run(script)).content, [{ type: "text", text: "published job; literalinnerpublished job" }]);
+  assert.deepEqual(calls, ["tap", "published job; literal", "inner", "inner", "published job"]);
+  assert.ok((await run('build_job --name "$X"')).isError);
+  assert.ok((await run('X=$(missing); build_job --name "$X"')).isError);
+  assert.ok((await run('X=private; build_job --name "$X"')).isError);
+  assert.ok((await run('X=$(build_job --name private); tap')).isError);
+  assert.equal(calls.length, 5);
+});
+
+test("cd uses the shell's resulting directory and isolates nested and concurrent requests", { skip: process.platform === "win32" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "pipeline cwd "));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const physical = await mkdtemp(join(root, "physical "));
+  const link = join(root, "logical");
+  await symlink(physical, link);
+  await writeFile(join(physical, "value"), "from cwd");
+  for (const shell of ["bash", "/bin/sh"]) {
+    const { run, client } = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { shell, "allowed-commands": ["cd", "cat", "printf", "false"] } }));
+    const vars = { DIR: link };
+    const script = 'cd "$DIR"; X=$(cat value); printf "%s|%s|%s" "$X" "$(cd ..; printf %s "$PWD")" "$PWD"';
+    const [inside, outside] = await Promise.all([run(script, vars), run('printf %s "$PWD"')]);
+    assert.deepEqual(inside.content, [{ type: "text", text: "from cwd|" + root + "|" + link }]);
+    assert.deepEqual(outside.content, [{ type: "text", text: process.cwd() }]);
+    assert.deepEqual((await run('cd -P "$DIR"; printf %s "$PWD"', vars)).content, [{ type: "text", text: await realpath(physical) }]);
+    assert.deepEqual((await run('cd "$DIR" | printf x; printf %s "$PWD"', vars)).content, [{ type: "text", text: "x" + process.cwd() }]);
+    assert.deepEqual((await run('cd "$DIR"; cd missing; printf %s "$PWD"', vars)).content, [{ type: "text", text: link }]);
+    const restored = await run('cd "$DIR"; cd -; printf %s "$PWD"', vars);
+    assert.deepEqual(restored.content, [{ type: "text", text: process.cwd() + "\n" + process.cwd() }]);
+    const preview = await client.callTool({ name: "run_bash", arguments: { script: 'cd /missing; printf %s "$PWD"', dryRun: true } });
+    assert.ok(!preview.isError);
+    const strict = await client.callTool({ name: "run_bash", arguments: { script: "cd /missing; tap", stopOnError: true } });
+    assert.ok(strict.isError);
+    assert.deepEqual((await run('X=$(false); printf "<%s>" "$X"')).content, [{ type: "text", text: "<>" }]);
+    assert.ok((await run('X=$(printf private); build_job --name "$X"')).isError);
+  }
+  const denied = await fixture(t);
+  assert.ok((await denied.run('tap; cd "$DIR"', { DIR: link })).isError);
+  assert.deepEqual(denied.calls, []);
+  const guarded = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { rules: [
+    { command: "cd", action: "allow" }, { command: "cat", action: "confirm" },
+  ] } }));
+  assert.ok((await guarded.run('cd "$DIR"; cat value', { DIR: link })).isError);
+  assert.equal(guarded.prompts.length, 1);
+  assert.ok(guarded.prompts[0].includes(await realpath(physical)));
 });
 
 test("an explicit command denial vetoes the whole request in every position before confirmation", async t => {

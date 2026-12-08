@@ -332,7 +332,11 @@ export function createToolHandler(
           const invoke = createToolHandler(cfg, plan.target.tool, { ...opts, operationReview: review, confirm: async () => {} }, connections);
           return await invoke(plan.target.args, request);
         }
-        return renderResult(spec, await executeCommand(spec, plan.target.argv, opts), opts.pipeOutput);
+        // Structured JSON and stderr-inclusive results use the configured result renderer.
+        const stream = opts.pipeOutput && !spec.jsonOutput && !spec.includeStderr ? opts.stream : undefined;
+        const result = await executeCommand(spec, plan.target.argv, { ...opts, stream, signal: request?.signal });
+        if (stream && result.ok && !result.dryRun) return { content: [] };
+        return renderResult(spec, result, opts.pipeOutput);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
       }

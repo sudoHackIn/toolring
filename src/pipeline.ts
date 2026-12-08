@@ -292,10 +292,6 @@ function processStage(stage: PipelineStage & { preparedCommand?: CommandPlan }) 
   return { command: stage.command, argv: target?.kind === "process" ? target.argv : stage.argv };
 }
 
-function isStaticProcess(stage: { confirmInDirectory: boolean; builtin?: string; tool?: ToolStage; bindings: ArgumentBinding[]; preparedCommand?: CommandPlan }) {
-  return !stage.confirmInDirectory && !stage.builtin && !stage.tool && !stage.bindings.length && stage.preparedCommand?.target.kind !== "module";
-}
-
 export async function runPipeline(cfg: ToolringConfig, script: string, opts: PipelineOptions): Promise<CallToolResult> {
   if (!cfg["bash-policy"]) throw new Error("run_bash is disabled.");
   const policy = cfg["bash-policy"];
@@ -463,52 +459,87 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
     function runProcesses(group: PipelineStage[], input: Buffer | AsyncIterable<Buffer>, stopSource?: () => void) {
       return runBashProcesses(group, input, processEnv, opts.signal, stopSource, shell, scope.cwd).catch(processFailure);
     }
+    async function resolveStage(stage: PreparedStage) {
+      opts.signal.throwIfAborted();
+      const dynamic = stage.bindings.length > 0;
+      const argv = await bindArguments(stage.argv, stage.bindings, data, scope, false,
+        nested => executeGroup(nested, childScope(scope), true));
+      const { action, reason } = dynamic ? stageDecision(policy, stage.managed, stage.command, argv) : stage;
+      if (action === "deny") throw new Error(`Pipeline policy denied the resolved arguments. ${reason}`);
+      let target = stage.tool?.target;
+      let args = stage.tool ? toolArgs(stage.tool, data, argv, dynamic) : {};
+      const prepared = stage.preparedCommand ?? planStageCommand(cfg, opts.planCommand, stage.command, argv, stage.tool, args);
+      if (!target && prepared?.target.kind === "module") {
+        target = prepared.target.tool;
+        args = prepared.target.args;
+      }
+      let review = stage.operationReview;
+      let needsApproval = action === "confirm" || prepared?.action === "confirm";
+      if (target) {
+        const toolPolicy = toolAction(cfg, target, args);
+        if (toolPolicy === "deny") throw new Error(`${"params" in target ? "Published tool" : "Module call"} policy denied the supplied arguments.`);
+        review ??= await reviewTarget(opts.reviewOperations, target, args, prepared);
+        needsApproval ||= toolPolicy === "confirm" || review.length > 0;
+        if (needsApproval && (dynamic || stage.tool && stage.tool.input !== "none")) {
+          await opts.confirm({ tool: stage.command, args, target: prepared?.target ?? toolTarget(target, args), reasons: [...(prepared?.reasons ?? []), ...review] });
+        }
+      } else if (stage.confirmInDirectory || dynamic && needsApproval) {
+        await opts.confirm({ command: stage.command, cwd: scope.cwd, argv, target: prepared?.target, reasons: prepared?.reasons });
+      }
+      return { argv, target, args, prepared, review, needsApproval };
+    }
+
+    // An adapter can resolve to a module only after argument expansion. Keep that
+    // invocation for the next iteration so a substitution or approval runs once.
+    let pending: Awaited<ReturnType<typeof resolveStage>> | undefined;
+    async function takeFollowingProcesses() {
+      const group: PipelineStage[] = [];
+      while (i < stages.length) {
+        const next = stages[i];
+        if (next.tool || next.builtin || next.stdinArgs.length || next.preparedCommand?.target.kind === "module") break;
+        let resolved;
+        try {
+          resolved = await resolveStage(next);
+        } catch (error) {
+          throw new Error(`Pipeline stage ${next.location} (${next.command}): ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (resolved.target) {
+          pending = resolved;
+          break;
+        }
+        group.push(processStage({ command: next.command, argv: resolved.argv, preparedCommand: resolved.prepared }));
+        i++;
+      }
+      return group;
+    }
+
     while (i < stages.length) {
       opts.signal.throwIfAborted();
       const start = i;
       const stage = stages[i++];
       try {
-        const dynamic = stage.bindings.length > 0;
-        let assignmentFailure: PipelineExitError | undefined;
-        const saveExit = stage.assignment ? (error?: PipelineExitError) => { assignmentFailure = error; } : undefined;
-        const argv = await bindArguments(stage.argv, stage.bindings, data, scope, !!stage.assignment,
-          nested => executeGroup(nested, childScope(scope), true, saveExit));
         if (stage.assignment) {
+          let assignmentFailure: PipelineExitError | undefined;
+          const argv = await bindArguments(stage.argv, stage.bindings, data, scope, true,
+            nested => executeGroup(nested, childScope(scope), true, error => { assignmentFailure = error; }));
           if (stages.length === 1) scope.variables.set(stage.assignment, argv[0]);
           data = Buffer.alloc(0);
           if (assignmentFailure) data = processFailure(new PipelineExitError(assignmentFailure.code, data, assignmentFailure.stderr));
           continue;
         }
-        const { action, reason } = dynamic ? stageDecision(policy, stage.managed, stage.command, argv) : stage;
-        if (action === "deny") throw new Error(`Pipeline policy denied the resolved arguments. ${reason}`);
-        let target = stage.tool?.target;
-        let args = stage.tool ? toolArgs(stage.tool, data, argv, dynamic) : {};
-        const prepared = stage.preparedCommand ?? planStageCommand(cfg, opts.planCommand, stage.command, argv, stage.tool, args);
-        if (!target && prepared?.target.kind === "module") {
-          target = prepared.target.tool;
-          args = prepared.target.args;
-        }
-        const needsResolvedApproval = dynamic || (stage.tool && stage.tool.input !== "none");
+        const { argv, target, args, prepared, review, needsApproval } = pending ?? await resolveStage(stage);
+        pending = undefined;
         if (target) {
-          const toolPolicy = toolAction(cfg, target, args);
-          if (toolPolicy === "deny") throw new Error(`${"params" in target ? "Published tool" : "Module call"} policy denied the supplied arguments.`);
-          const review = stage.operationReview ?? await reviewTarget(opts.reviewOperations, target, args, prepared);
-          const needsApproval = review.length > 0 || toolPolicy === "confirm" || action === "confirm" || prepared?.action === "confirm";
-          if (needsApproval && needsResolvedApproval) {
-            await opts.confirm({ tool: stage.command, args, target: prepared?.target ?? toolTarget(target, args), reasons: [...(prepared?.reasons ?? []), ...review] });
-          }
           opts.signal.throwIfAborted();
           // The exact invocation already received approval, either in the static plan or with resolved stdin.
           const pipeOutput = capture || i < stages.length || stage.fields.length > 0;
+          const following = stage.fields.length ? [] : await takeFollowingProcesses();
           let streamed = false;
-          const consume: StreamConsumer | undefined = (capture || i < stages.length) && !stage.fields.length ? async (chunks, stopSource) => {
-            const firstProcess = i;
-            while (i < stages.length && isStaticProcess(stages[i])) i++;
-            data = firstProcess === i
-              ? await collectOutput(chunks)
-              : await runProcesses(stages.slice(firstProcess, i).map(processStage), chunks, stopSource);
+          const consume: StreamConsumer | undefined = pipeOutput && !stage.fields.length ? async (chunks, stopSource) => {
+            data = following.length ? await runProcesses(following, chunks, stopSource) : await collectOutput(chunks);
             streamed = true;
           } : undefined;
+          opts.signal.throwIfAborted();
           const result = await opts.invoke(target, args, needsApproval ? async () => {} : opts.confirm, pipeOutput, consume, prepared, review);
           if (result.isError) throw new Error(result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n") || "Tool failed.");
           if (streamed) continue;
@@ -518,10 +549,8 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
             throw new Error("Tool output exceeds the pipeline input limit.");
           }
           data = Buffer.from(text);
+          if (following.length) data = await runProcesses(following, data);
         } else {
-          if (stage.confirmInDirectory || dynamic && (action === "confirm" || prepared?.action === "confirm")) {
-            await opts.confirm({ command: stage.command, cwd: scope.cwd, argv, target: prepared?.target, reasons: prepared?.reasons });
-          }
           opts.signal.throwIfAborted();
           if (stage.builtin === "cd") {
             const cdArgs = prepared?.target.kind === "process" ? prepared.target.argv : argv;
@@ -537,8 +566,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
             }).catch(processFailure);
             continue;
           }
-          while (i < stages.length && isStaticProcess(stages[i])) i++;
-          const group = [processStage({ command: stage.command, argv, preparedCommand: prepared }), ...stages.slice(start + 1, i).map(processStage)];
+          const group = [processStage({ command: stage.command, argv, preparedCommand: prepared }), ...await takeFollowingProcesses()];
           data = await runProcesses(group, stage.stdinArgs.length ? Buffer.alloc(0) : data);
         }
       } catch (error) {

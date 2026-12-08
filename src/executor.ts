@@ -11,6 +11,7 @@ import { z } from "zod";
 import { commandAction } from "./call-policy.js";
 import { buildZodShape } from "./schema.js";
 import type { CommandToolSpec } from "./config.js";
+import type { StreamConsumer } from "./tool-stream.js";
 
 export interface ExecResult {
   ok: boolean;
@@ -90,6 +91,8 @@ export interface RunOptions {
    */
   dryRun?: boolean;
   confirmCommand?: (command: string, argv: readonly string[]) => Promise<void>;
+  stream?: StreamConsumer;
+  signal?: AbortSignal;
 }
 
 /**
@@ -143,13 +146,19 @@ export async function executeCommand(spec: CommandToolSpec, argv: string[], opts
   let timedOut = false;
   let spawnError: string | null = null;
   let exitCode: number | null = null;
+  let stoppedByReader = false;
+  let streamDone: Promise<void> | undefined;
+  let streamError: Error | undefined;
 
+  opts.signal?.throwIfAborted();
   await new Promise<void>(resolve => {
+    const grouped = !!opts.stream && process.platform !== "win32";
     let child;
     try {
       child = spawn(spec.command, argv, {
         cwd,
         env,
+        detached: grouped,
         shell: false, // security: never a shell
         windowsHide: true,
       });
@@ -159,12 +168,31 @@ export async function executeCommand(spec: CommandToolSpec, argv: string[], opts
       return;
     }
 
+    let closed = false;
+    const stop = () => {
+      if (closed || !child.pid) return false;
+      if (!grouped) return child.kill("SIGKILL");
+      try {
+        return process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== "ESRCH" && child.kill("SIGKILL");
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      stop();
     }, timeoutMs);
-
-    child.stdout?.on("data", (chunk: Buffer) => {
+    opts.signal?.addEventListener("abort", stop, { once: true });
+    if (opts.stream) {
+      const stream = opts.stream;
+      child.stdin.end();
+      streamDone = Promise.resolve().then(() => stream(child.stdout, () => {
+        if (!child.stdout.readableEnded) stoppedByReader = stop();
+      })).catch(error => {
+        streamError = error instanceof Error ? error : new Error(String(error));
+        stop();
+      });
+    } else child.stdout.on("data", (chunk: Buffer) => {
       if (stdout.length + chunk.length > MAX_OUTPUT_BYTES) {
         stdoutCut = true;
         stdout += chunk.subarray(0, Math.max(0, MAX_OUTPUT_BYTES - stdout.length)).toString("utf8");
@@ -183,15 +211,19 @@ export async function executeCommand(spec: CommandToolSpec, argv: string[], opts
     });
     child.on("error", err => {
       spawnError = err.message;
-      clearTimeout(timer);
-      resolve();
     });
-    child.on("close", (code: number | null) => {
+    child.on("close", (code, signal) => {
       exitCode = code;
+      stoppedByReader &&= signal === "SIGKILL";
+      closed = true;
+      opts.signal?.removeEventListener("abort", stop);
       clearTimeout(timer);
       resolve();
     });
   });
+  await streamDone;
+  opts.signal?.throwIfAborted();
+  if (streamError) throw streamError;
 
   if (spawnError !== null) {
     stderr += (stderr ? "\n" : "") + `[toolring] failed to run "${spec.command}": ${spawnError}`;
@@ -204,7 +236,7 @@ export async function executeCommand(spec: CommandToolSpec, argv: string[], opts
   const isGrep = process.platform === "win32" ? /^grep(?:\.exe)?$/i.test(executable) : executable === "grep";
   const noMatches = isGrep && exitCode === 1;
   return {
-    ok: spawnError === null && !timedOut && (exitCode === 0 || noMatches),
+    ok: spawnError === null && !timedOut && (exitCode === 0 || noMatches || stoppedByReader),
     exitCode,
     stdout: stdoutCut ? stdout + "\n[toolring] output truncated at 256 KiB" : stdout,
     stderr: stderrCut ? stderr + "\n[toolring] stderr truncated at 256 KiB" : stderr,

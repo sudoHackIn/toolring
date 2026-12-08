@@ -391,6 +391,70 @@ test("grep with no matches preserves stdout and succeeds without masking pipelin
   assert.ok((await run("printf 'job\\n' | grep '['")).isError);
 });
 
+test("large pipes stream through resolved arguments from external and published commands", { skip: process.platform === "win32" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "large pipe "));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "jobs");
+  await writeFile(file, "published job\n".repeat(100_000));
+  for (const shell of ["bash", "/bin/sh"]) {
+    const { run, calls } = await fixture(t, JSON.stringify({
+      ...profile,
+      "bash-policy": { shell, "allowed-commands": ["cat", "grep", "printf", "wc", "false"] },
+      tools: [...profile.tools, { name: "read_jobs", description: "Read job names", command: "cat", cwd: dir, args: ["jobs"] }],
+    }));
+    for (const source of ['cat "$FILE"', "read_jobs"]) {
+      const result = await run(source + ' | grep "$(tap)" | wc "$(printf %s -l)"', { FILE: file });
+      assert.ok(!result.isError, JSON.stringify(result.content));
+      assert.equal((result.content as { text: string }[])[0].text.trim(), "100000");
+    }
+    assert.deepEqual(calls, ["tap", "tap"]);
+    assert.ok((await run('false | grep "$(printf missing)"')).isError);
+    assert.ok((await run("read_jobs | cat")).isError); // Captured final output still has a limit.
+  }
+});
+
+test("a rejected downstream argument prevents either kind of producer from starting", { skip: process.platform === "win32" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pipe approval "));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const marker = join(dir, "started");
+  const { run, prompts } = await fixture(t, JSON.stringify({
+    "bash-policy": { default: "deny", rules: [
+      { command: "touch", action: "allow" }, { command: "mark", action: "allow" }, { command: "printf", action: "allow" },
+      { command: "grep", argv: ["ask"], action: "confirm" },
+    ] },
+    tools: [{ name: "mark", description: "Record invocation", command: "touch", args: [marker] }],
+  }));
+  for (const source of ['touch "$MARKER"', "mark"]) {
+    for (const value of ["denied", "ask"]) {
+      const result = await run(source + ' | grep "$(printf %s "$VALUE")"', { MARKER: marker, VALUE: value });
+      assert.ok(result.isError);
+      await assert.rejects(readFile(marker), { code: "ENOENT" });
+    }
+  }
+  assert.equal(prompts.length, 2);
+});
+
+test("streaming a published command preserves bytes, producer failures and early reader shutdown", { skip: process.platform === "win32", timeout: 8_000 }, async t => {
+  const tools = [
+    { name: "binary", args: ["-e", "process.stdout.write(Buffer.from([255, 0, 128]))"] },
+    { name: "broken", args: ["-e", "process.stdout.write('data'); process.stderr.write('bad source'); process.exitCode = 7"] },
+    { name: "follow", args: ["-e", "process.stdout.write('first\\n'); setInterval(() => {}, 1000)"] },
+    { name: "slow", timeoutMs: 300, args: ["-e", "setInterval(() => {}, 1000)"] },
+  ].map(tool => ({ ...tool, description: tool.name, command: process.execPath }));
+  const { run } = await fixture(t, JSON.stringify({ tools, "bash-policy": { "allowed-commands": ["od", "cat", "head", "false"] } }));
+  const binary = await run("binary | od -An -tx1");
+  assert.ok(!binary.isError);
+  assert.deepEqual((binary.content as { text: string }[])[0].text.trim().split(/\s+/), ["ff", "00", "80"]);
+  const failed = await run("broken | cat");
+  assert.ok(failed.isError);
+  assert.match(JSON.stringify(failed.content), /exit code: 7.*bad source/);
+  const timeout = await run("slow | cat");
+  assert.ok(timeout.isError);
+  assert.match(JSON.stringify(timeout.content), /timed out/);
+  assert.deepEqual((await run("follow | head -n 1")).content, [{ type: "text", text: "first\n" }]);
+  assert.ok((await run("follow | false")).isError);
+});
+
 test("published grep tools treat no matches as success in direct calls and strict pipelines", { skip: process.platform === "win32" }, async t => {
   const { client, run } = await fixture(t, JSON.stringify({
     "bash-policy": { "allowed-commands": ["cat", "printf"] },

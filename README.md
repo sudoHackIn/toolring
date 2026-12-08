@@ -989,8 +989,12 @@ escapes and up to 32 stages across the request. Redirects, `&&`, `||`,
 command-prefixed environment assignments (`X=value command`) and backtick substitutions are unsupported.
 The runner supplies each validated word as a separate shell argument.
 Each group of external processes has a 30-second timeout and a combined
-256 KiB limit on captured stdout and stderr. Intermediate process pipes stream;
-published tool boundaries exchange UTF-8 text.
+256 KiB limit on captured stdout and stderr. In `cat log | grep "$(pattern)" | wc -l`,
+Toolring resolves and checks the pattern before starting the processes. The log
+streams through both pipes. Published commands with plain stdout and Node.js
+tools that yield chunks can also stream bytes into external commands.
+Arguments from `@stdin`, JSON input, field selection and command results with
+`jsonOutput` or `includeStderr` require a buffered value.
 
 ### Module commands and external commands
 

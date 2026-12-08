@@ -6,6 +6,7 @@
  * token. Output size and runtime are both bounded.
  */
 import { spawn } from "node:child_process";
+import { basename } from "node:path";
 import { z } from "zod";
 import { commandAction } from "./call-policy.js";
 import { buildZodShape } from "./schema.js";
@@ -199,8 +200,11 @@ export async function executeCommand(spec: CommandToolSpec, argv: string[], opts
     stderr += (stderr ? "\n" : "") + `[toolring] timed out after ${timeoutMs} ms and was killed.`;
   }
 
+  const executable = basename(spec.command);
+  const isGrep = process.platform === "win32" ? /^grep(?:\.exe)?$/i.test(executable) : executable === "grep";
+  const noMatches = isGrep && exitCode === 1;
   return {
-    ok: spawnError === null && !timedOut && exitCode === 0,
+    ok: spawnError === null && !timedOut && (exitCode === 0 || noMatches),
     exitCode,
     stdout: stdoutCut ? stdout + "\n[toolring] output truncated at 256 KiB" : stdout,
     stderr: stderrCut ? stderr + "\n[toolring] stderr truncated at 256 KiB" : stderr,

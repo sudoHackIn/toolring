@@ -819,8 +819,11 @@ A published tool name, including
 its configured prefix, invokes its existing handler. A name from the management
 interface cannot be invoked as a stage. The agent receives the last stage's result.
 
-`grep` exit status 1 means no matches. The stage succeeds and forwards its stdout,
-which is usually empty. Other command failures still fail the pipeline.
+`grep` exit status 1 means no matches. Both an external `grep` stage and a
+published tool that runs `grep` succeed with this status, including with
+`stopOnError: true`. A pipeline forwards the actual stdout (usually empty,
+or `0` for a single file with `grep -c`). An invalid pattern or unreadable file
+still produces an error.
 
 With `allow-unpublished-tools: true`, use the exact `module.function` name
 from `toolring_catalog` as a stage. Both `bash-policy` (under that stage

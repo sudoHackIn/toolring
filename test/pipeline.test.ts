@@ -391,6 +391,27 @@ test("grep with no matches preserves stdout and succeeds without masking pipelin
   assert.ok((await run("printf 'job\\n' | grep '['")).isError);
 });
 
+test("published grep tools treat no matches as success in direct calls and strict pipelines", { skip: process.platform === "win32" }, async t => {
+  const { client, run } = await fixture(t, JSON.stringify({
+    "bash-policy": { "allowed-commands": ["cat", "printf"] },
+    tools: [
+      { name: "search", description: "Search an empty file", command: "grep", args: ["-e", "needle", "/dev/null"] },
+      { name: "count", description: "Count matches", command: "/usr/bin/grep", args: ["-c", "needle", "/dev/null"] },
+      { name: "bad_pattern", description: "Run an invalid search", command: "grep", args: ["[", "/dev/null"] },
+    ],
+  }));
+  const count = await client.callTool({ name: "count", arguments: {} });
+  assert.ok(!count.isError);
+  assert.deepEqual(count.content, [{ type: "text", text: "0\n" }]);
+  const empty = await run("search | cat");
+  assert.ok(!empty.isError);
+  assert.deepEqual(empty.content, [{ type: "text", text: "" }]);
+  const strict = await client.callTool({ name: "run_bash", arguments: { script: "search; printf done", stopOnError: true } });
+  assert.ok(!strict.isError);
+  assert.deepEqual(strict.content, [{ type: "text", text: "done" }]);
+  assert.ok((await run("bad_pattern | cat")).isError);
+});
+
 test("confirm the request before execution, and expose decisions in dry-run", async t => {
   const { run, accept, prompts, calls } = await fixture(t);
   assert.ok((await run("approve | tap")).isError);

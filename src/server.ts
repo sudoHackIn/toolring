@@ -67,7 +67,7 @@ function renderResult(spec: CommandToolSpec, res: import("./executor.js").ExecRe
         };
       }
     }
-    parts.push((pipeOutput ? res.stdout : truncate(res.stdout)) || "(no output)");
+    parts.push(pipeOutput ? res.stdout : truncate(res.stdout) || "(no output)");
   } else {
     parts.push(`Command failed (exit code: ${res.exitCode ?? "killed"}).`);
   }

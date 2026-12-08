@@ -33,7 +33,7 @@ function reject(res: ServerResponse, status: number, message: string) {
 }
 
 export async function serveHttp(
-  cfg: ToolringConfig, opts: CreateServerOptions, host: string, port: number,
+  cfg: ToolringConfig, opts: CreateServerOptions & { stateless?: boolean }, host: string, port: number,
   tls?: { cert: string; key: string; ca?: string; passphraseFile?: string },
 ) {
   ensureWebCrypto();
@@ -55,7 +55,7 @@ export async function serveHttp(
     const peer = firstPeer ?? runtime.openSession();
     firstPeer = undefined;
     const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: randomUUID,
+      sessionIdGenerator: opts.stateless ? undefined : randomUUID,
       onsessioninitialized: id => { sessions.set(id, session); },
     });
     let active = 0;
@@ -84,17 +84,18 @@ export async function serveHttp(
     return session;
   }
 
+  const methods = opts.stateless ? ["POST"] : ["GET", "POST", "DELETE"];
   http.on("request", async (req: IncomingMessage, res: ServerResponse) => {
     if (req.url?.split("?")[0] !== "/mcp") return reject(res, 404, "Unknown endpoint.");
     if (!validRequestOrigin(req, host, protocol)) return reject(res, 403, "Invalid Host or Origin.");
-    if (!["GET", "POST", "DELETE"].includes(req.method ?? "")) {
-      res.setHeader("Allow", "GET, POST, DELETE");
+    if (!methods.includes(req.method ?? "")) {
+      res.setHeader("Allow", methods.join(", "));
       return reject(res, 405, "Method not allowed.");
     }
     const id = req.headers["mcp-session-id"];
     if (id === undefined && req.method !== "POST") return reject(res, 400, "Missing MCP session ID.");
     try {
-      const session = id === undefined ? newSession() : typeof id === "string" && sessions.get(id);
+      const session = opts.stateless || id === undefined ? newSession() : typeof id === "string" && sessions.get(id);
       if (!session) return reject(res, 404, "Unknown MCP session.");
       await session.handle(req, res);
     } catch (error) {

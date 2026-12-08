@@ -58,6 +58,7 @@ test("serve over HTTP isolates client sessions, shares reloads and supports a lo
 
   assert.equal((await fetch(new URL("/missing", url))).status, 404);
   assert.equal((await fetch(url)).status, 400);
+  assert.equal((await fetch(url, { method: "DELETE" })).status, 400);
   assert.equal((await fetch(url, { method: "PUT" })).status, 405);
   assert.equal((await fetch(url, { headers: { origin: "https://unrelated.example" } })).status, 403);
   const endpoint = url;
@@ -110,6 +111,55 @@ test("serve over HTTP isolates client sessions, shares reloads and supports a lo
   await a.transport.terminateSession();
   assert.equal((await fetch(url, { headers: { "mcp-session-id": id } })).status, 404);
   assert.ok((await b.client.listTools()).tools.length);
+});
+
+test("stateless HTTP serves independent POST requests and sends progress on the calling request", { timeout: 20_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "toolring-stateless-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const profile = join(dir, "tools.yaml");
+  const tool = { name: "report", description: "Report progress", handler: "./report.mjs", params: [{ name: "label" }] };
+  await writeFile(join(dir, "report.mjs"), `
+    export default async function ({ label }, { reportProgress }) {
+      await reportProgress({ progress: 1, message: label });
+      return label;
+    }
+  `);
+  await writeFile(profile, JSON.stringify({ tools: [tool], "bash-policy": { rules: [{ command: "report", action: "confirm" }] } }));
+  const stdio = spawnSync(process.execPath, [cli, "serve", profile, "--stateless"], { encoding: "utf8", timeout: 5000 });
+  assert.equal(stdio.status, 2);
+  assert.match(stdio.stderr, /--stateless requires --transport http/);
+  const url = await startServer(t, profile, "--stateless");
+  for (const method of ["GET", "DELETE", "PUT"]) {
+    const res = await fetch(url, { method, headers: { accept: "text/event-stream" } });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), "POST");
+  }
+  assert.equal((await fetch(url, { headers: { origin: "https://unrelated.example" } })).status, 403);
+  const clients = await Promise.all(["first", "second"].map(async name => {
+    const client = new Client({ name, version: "1" }, { capabilities: { elicitation: { form: {} } } });
+    const transport = new StreamableHTTPClientTransport(url);
+    await client.connect(transport);
+    t.after(() => client.close());
+    assert.equal(transport.sessionId, undefined);
+    assert.equal(client.getServerCapabilities()?.tools?.listChanged, false);
+    const messages: string[] = [];
+    const result = await client.callTool({ name: "report", arguments: { label: name } }, undefined, {
+      onprogress: event => { if (event.message) messages.push(event.message); },
+    });
+    assert.deepEqual(messages, [name]);
+    assert.deepEqual(result.content, [{ type: "text", text: name }]);
+    return client;
+  }));
+  const guarded = await clients[0].callTool({ name: "run_bash", arguments: { script: "report --label guarded" } });
+  assert.ok(guarded.isError);
+  assert.match(JSON.stringify(guarded.content), /requires user confirmation/);
+  await writeFile(profile, JSON.stringify({ tools: [{ ...tool, name: "renamed" }] }));
+  assert.ok(!(await clients[0].callTool({ name: "toolring_reload", arguments: {} })).isError);
+  for (const client of clients) {
+    const names = (await client.listTools()).tools.map(t => t.name);
+    assert.ok(names.includes("renamed"));
+    assert.ok(!names.includes("report"));
+  }
 });
 
 test("serve negotiates HTTPS and requires a trusted client certificate when given a CA", { timeout: 20_000 }, async t => {

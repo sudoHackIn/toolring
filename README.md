@@ -97,6 +97,18 @@ closes a session. Sessions with no open requests expire after 30 minutes.
 Sessions live in the serving process, so route a client's requests to the same
 replica. Reloading the profile updates all sessions in that process.
 
+To let each request go to any replica, run:
+
+```sh
+toolring serve ./my-tools.yaml --transport http --stateless
+```
+
+Each POST uses a fresh transport. Initialization omits `Mcp-Session-Id`, and
+GET and DELETE return `405 Method Not Allowed` with `Allow: POST`. Progress
+is delivered in the tool call's POST response. After a profile reload, use
+`tools/list` to fetch the current tools. Calls requiring interactive
+confirmation fail before the protected operation runs.
+
 By default the HTTP endpoint accepts clients over plain HTTP. To serve HTTPS,
 pass the server certificate chain and its matching private key as PEM files.
 Add `--tls-ca` to require a client certificate signed by a CA in the supplied

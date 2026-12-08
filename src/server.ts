@@ -475,7 +475,7 @@ function registerModuleCaller(
 }
 
 /** Prepare the profile once. Each client gets its own protocol peer and request IDs. */
-export async function prepareServerRuntime(active: ToolringConfig, opts: CreateServerOptions = {}) {
+export async function prepareServerRuntime(active: ToolringConfig, opts: CreateServerOptions & { stateless?: boolean } = {}) {
   if (opts.configPath) opts = { ...opts, configPath: path.resolve(opts.configPath) };
   const { configPath, registryPath } = opts;
   const guide = require.resolve("@sudohackin/toolring-mcp/AGENT-INSTRUCTIONS.ru.md");
@@ -507,6 +507,7 @@ export async function prepareServerRuntime(active: ToolringConfig, opts: CreateS
       description: "Reload the tools from this server's YAML file. Call after saving changes to the file.",
       inputSchema: z.object({}).strict(),
     }, reloadProfile);
+    if (opts.stateless) server.server.registerCapabilities({ tools: { listChanged: false } });
     sessions.add(server);
     server.server.onclose = () => { sessions.delete(server); };
     return server;
@@ -544,10 +545,12 @@ export async function prepareServerRuntime(active: ToolringConfig, opts: CreateS
       };
     }
 
-    for (const server of sessions) {
-      void server.server.sendToolListChanged().catch(error => {
-        console.error("toolring: could not notify client of reloaded tools:", error);
-      });
+    if (!opts.stateless) {
+      for (const server of sessions) {
+        void server.server.sendToolListChanged().catch(error => {
+          console.error("toolring: could not notify client of reloaded tools:", error);
+        });
+      }
     }
     return { content: [{ type: "text", text: `Reloaded configuration (${active.tools.length} configured tools).` }] };
   }

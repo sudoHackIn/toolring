@@ -42,6 +42,7 @@ function usage(error?: string): never {
   toolring skills [name]                   List project skills or print a named SKILL.md
   toolring [-f <file>] serve [--transport stdio|http] [--host <host>] [--port <port>] [--dry-run]
       Start an MCP server on stdio (default) or Streamable HTTP at /mcp (default 127.0.0.1:8080).
+      --stateless   Handle each HTTP POST independently, without a session ID.
       --tls-cert <file> --tls-key <file>   Serve HTTPS with a PEM certificate chain and private key.
       --tls-key-passphrase-file <file>   Read the encrypted private key's passphrase from a UTF-8 file.
       --tls-ca <file>   Require client certificates signed by a CA in this PEM bundle.
@@ -101,6 +102,7 @@ function parseArguments(argv: string[]) {
   let connection: string | undefined;
   let configPath: string | undefined;
   const listener = new Map<string, string>();
+  let stateless = false;
   let dryRun = false;
   while (i < argv.length) {
     const arg = argv[i++];
@@ -120,6 +122,8 @@ function parseArguments(argv: string[]) {
       if (connection !== undefined) usage("--connection can be specified only once.");
       connection = arg === "--connection" ? argv[i++] : arg.slice("--connection=".length);
       if (!connection || connection.startsWith("-")) usage("--connection requires a connection alias.");
+    } else if (!afterTool && arg === "--stateless") {
+      stateless = true;
     } else if (!afterTool && /^--(transport|host|port|tls-cert|tls-key|tls-ca|tls-key-passphrase-file)(=|$)/.test(arg)) {
       const [key] = arg.split("=", 1);
       const value = arg === key ? argv[i++] : arg.slice(key.length + 1);
@@ -154,9 +158,10 @@ function parseArguments(argv: string[]) {
   }
   if (connection !== undefined && cmd !== "call") usage("--connection is only available for call.");
   if (commandArgs.length && cmd !== "call") usage("Command arguments after -- require call.");
-  if (listener.size && cmd && cmd !== "serve") usage("Transport options apply only to serve.");
+  if ((listener.size || stateless) && cmd && cmd !== "serve") usage("Transport options apply only to serve.");
   const transport = listener.get("--transport") ?? "stdio";
   if (transport !== "stdio" && transport !== "http") usage("--transport must be stdio or http.");
+  if (stateless && transport !== "http") usage("--stateless requires --transport http.");
   if (transport !== "http" && (listener.has("--port") || listener.has("--host"))) usage("--host and --port require --transport http.");
   const cert = listener.get("--tls-cert");
   const key = listener.get("--tls-key");
@@ -170,7 +175,7 @@ function parseArguments(argv: string[]) {
   const portText = listener.get("--port") ?? "8080";
   if (!/^\d+$/.test(portText) || Number(portText) > 65535) usage("--port must be an integer from 0 to 65535.");
   const host = listener.get("--host") ?? "127.0.0.1";
-  return { cmd, transport, host, port: Number(portText), tls, configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
+  return { cmd, transport, stateless, host, port: Number(portText), tls, configPath, rest: [...rest, ...commandArgs], dryRun, registryPath, connection };
 }
 
 async function withConsoleOnStderr<T>(run: () => Promise<T>): Promise<T> {
@@ -216,7 +221,7 @@ async function main(): Promise<void> {
     process.stdout.write(readFileSync(new URL(`${name}/SKILL.md`, directory)));
     return;
   }
-  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, host, port, tls } = parseArguments(argv);
+  const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, stateless, host, port, tls } = parseArguments(argv);
   const configPath = explicitPath ?? discoverConfig(!cmd);
   const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
 
@@ -248,7 +253,7 @@ async function main(): Promise<void> {
       }
       const options = { configPath, env: cfg.env, dryRun, registry, registryPath };
       if (transport === "http") {
-        const http = await serveHttp(cfg, options, host, port, tls);
+        const http = await serveHttp(cfg, { ...options, stateless }, host, port, tls);
         console.error(`toolring: listening on ${http.url}`);
         const stop = () => {
           process.off("SIGINT", stop);

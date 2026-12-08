@@ -357,7 +357,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
           while (i < stages.length && isStaticProcess(stages[i])) i++;
           data = firstProcess === i
             ? await collectOutput(chunks)
-            : await runBashProcesses(stages.slice(firstProcess, i).map(processStage), chunks, { ...process.env, ...opts.env }, opts.signal, stopSource);
+            : await runBashProcesses(stages.slice(firstProcess, i).map(processStage), chunks, { ...process.env, ...opts.env }, opts.signal, stopSource, policy.shell);
           streamed = true;
         } : undefined;
         const result = await opts.invoke(target, args, needsApproval ? async () => {} : opts.confirm, pipeOutput, consume, prepared, review);
@@ -376,7 +376,7 @@ export async function runPipeline(cfg: ToolringConfig, script: string, opts: Pip
         opts.signal.throwIfAborted();
         while (i < stages.length && isStaticProcess(stages[i])) i++;
         const group = [processStage({ command: stage.command, argv, preparedCommand: prepared }), ...stages.slice(start + 1, i).map(processStage)];
-        data = await runBashProcesses(group, dynamic ? Buffer.alloc(0) : data, { ...process.env, ...opts.env }, opts.signal);
+        data = await runBashProcesses(group, dynamic ? Buffer.alloc(0) : data, { ...process.env, ...opts.env }, opts.signal, undefined, policy.shell);
       }
     } catch (error) {
       throw new Error(`Pipeline stage ${start + 1} (${stages.slice(start, i).map(s => s.command).join(" | ")}): ${error instanceof Error ? error.message : String(error)}`);

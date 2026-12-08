@@ -1,25 +1,62 @@
 import { spawn } from "node:child_process";
+import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { PipelineStage } from "./pipeline-parser.js";
 import { pipelineOutputLimit } from "./tool-stream.js";
 
-/** The shell program contains only constant syntax and integer offsets. All caller data are positional arguments. */
-export function runBashProcesses(
-  stages: PipelineStage[], input: Buffer | AsyncIterable<Buffer>, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  stopSource?: () => void,
-): Promise<Buffer> {
-  signal.throwIfAborted();
+/** Only integer offsets enter shell source. Command names and arguments are positional parameters. */
+function shellArgs(shell: string, stages: PipelineStage[]) {
+  const bash = /^bash(?:\.exe)?$/i.test(basename(shell));
   const args: string[] = [];
-  const commands = stages.map(({ command, argv }) => {
+  const commands = stages.map(({ command, argv }, index) => {
     const start = args.length + 1;
     args.push(command, ...argv);
+    if (!bash) {
+      const words = Array.from({ length: argv.length + 1 }, (_, i) => '"${' + (start + i) + '}"');
+      return `run_stage ${index + 1} ${words.join(" ")}`;
+    }
     const invocation = 'exec -- "${@:' + start + ':' + (argv.length + 1) + '}"';
     if (command !== "grep") return invocation;
     // grep uses status 1 for no matches. Normalize it before pipefail sees the stage.
     return `( (${invocation}); status=$?; if [[ $status == 1 ]]; then exit 0; fi; exit "$status" )`;
   });
+  if (bash) return ["--noprofile", "--norc", "-p", "-o", "pipefail", "-c", commands.join(" | "), "run_bash", ...args];
+
+  // POSIX sh may lack pipefail. Keep stdout on fd 3 and send each stage's status
+  // on fd 4 to a reader that returns the rightmost failure, regardless of exit order.
+  const program = `run_stage() {
+    stage=$1
+    shift
+    (exec "$@" 4>&-)
+    code=$?
+    if [ "$1" = grep ] && [ "$code" -eq 1 ]; then code=0; fi
+    printf '%s %s\\n' "$stage" "$code" >&4
+  }
+  exec 3>&1
+  (
+    exec 4>&1 >&3 3>&-
+    ${commands.join(" | ")}
+  ) | (
+    last=0
+    result=0
+    seen=0
+    while read -r stage code; do
+      seen=$((seen + 1))
+      if [ "$code" -ne 0 ] && [ "$stage" -gt "$last" ]; then last=$stage; result=$code; fi
+    done
+    [ "$seen" -eq ${stages.length} ] || exit 1
+    exit "$result"
+  )`;
+  return ["-c", program, "run_bash", ...args];
+}
+
+export function runBashProcesses(
+  stages: PipelineStage[], input: Buffer | AsyncIterable<Buffer>, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  stopSource?: () => void, shell = "bash",
+): Promise<Buffer> {
+  signal.throwIfAborted();
   const grouped = process.platform !== "win32";
-  const child = spawn("bash", ["--noprofile", "--norc", "-p", "-o", "pipefail", "-c", commands.join(" | "), "run_bash", ...args], {
+  const child = spawn(shell, shellArgs(shell, stages), {
     env, detached: grouped, stdio: ["pipe", "pipe", "pipe"],
   });
   return new Promise((resolve, reject) => {

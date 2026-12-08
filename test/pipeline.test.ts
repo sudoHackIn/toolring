@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -47,6 +47,7 @@ async function fixture(t: TestContext, config = JSON.stringify(profile), options
       connect({ label }: { label: string }) { calls.push("connect"); return label; },
     },
     tap() { calls.push("tap"); return "published job"; },
+    async *lines() { yield "streamed\n"; },
     build({ name }: { name: string }) { calls.push(name); return name; },
     mark({ name }: { name: string }) { calls.push(`mark: ${name}`); return `[${name}]`; },
     bound(args: Record<string, unknown>, { connection }: { connection: string }) { return { ...args, connection }; },
@@ -121,6 +122,26 @@ test("process receives the exact variable value checked by the policy", { skip: 
   assert.deepEqual((await run('printf %s "$V"', { V: "a | b" })).content, [{ type: "text", text: "a | b" }]);
   assert.ok((await run('printf %s "$V"', { V: "other" })).isError);
   assert.ok((await run("printf %s '$V'", { V: "a | b" })).isError);
+});
+
+test("a profile can run external stages through a POSIX shell without Bash on PATH", { skip: process.platform === "win32" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pipeline shell "));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shell = join(dir, "custom sh");
+  await symlink("/bin/sh", shell);
+  await symlink("/bin/cat", join(dir, "cat"));
+  for (const command of ["printf", "grep", "false"]) await symlink("/usr/bin/" + command, join(dir, command));
+  const { run } = await fixture(t, JSON.stringify({
+    "bash-policy": { shell, "external-commands": ["printf", "grep", "cat", "false"] },
+    tools: [{ name: "lines", description: "Stream text", call: "demo.lines" }],
+  }), { env: { PATH: dir } });
+  const value = "a | b; $(literal)";
+  assert.deepEqual((await run('printf %s "$VALUE" | cat', { VALUE: value })).content, [{ type: "text", text: value }]);
+  assert.deepEqual((await run("lines | grep streamed | cat")).content, [{ type: "text", text: "streamed\n" }]);
+  assert.deepEqual((await run("printf x | grep missing | cat")).content, [{ type: "text", text: "" }]);
+  const failure = await run("false | cat");
+  assert.ok(failure.isError);
+  assert.match(JSON.stringify(failure.content), /exited with 1/);
 });
 
 test("real Bash pipes stream between processes and across published tool boundaries", { skip: process.platform === "win32" }, async t => {

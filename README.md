@@ -811,8 +811,11 @@ server's PATH, send this MCP tool call:
 {"name":"run_bash","arguments":{"script":"printf '%s' '{\"name\":\"mobile/app\"}' | jq -r '.name' | jenkins_build --job @stdin"}}
 ```
 
-The returned JSON is the fixture's build preview. Bash streams adjacent
-external processes together with `pipefail`. A published tool name, including
+The returned JSON is the fixture's build preview. The default shell is `bash`
+from the server's PATH. To use another POSIX-compatible shell, set its executable
+in the server profile, for example `bash-policy: {shell: /bin/sh, external-commands: [jq]}`.
+Adjacent external processes stream through pipes. A failure in any stage fails the group.
+A published tool name, including
 its configured prefix, invokes its existing handler. A name from the management
 interface cannot be invoked as a stage. The agent receives the last stage's result.
 
@@ -933,7 +936,7 @@ receive their own flags verbatim.
 Supported shell syntax includes literal words, single and double quotes,
 backslash escapes, and up to 32 stages separated by unquoted pipes.
 Command substitutions, redirects, shell lists and assignments are unsupported.
-The runner supplies each validated word as a separate Bash argument.
+The runner supplies each validated word as a separate shell argument.
 Each group of external processes has a 30-second timeout and a combined
 256 KiB limit on captured stdout and stderr. Intermediate process pipes stream;
 published tool boundaries exchange UTF-8 text.

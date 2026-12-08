@@ -1,5 +1,13 @@
 # Один вызов `run_bash`
 
+По умолчанию сервер ищет `bash` в `PATH`. Если на сервере есть `/bin/sh`, путь к нему можно указать в YAML-профиле. Поле `shell` принимает имя или путь к POSIX-совместимой оболочке.
+
+```yaml
+bash-policy:
+  shell: /bin/sh
+  external-commands: [jq, grep]
+```
+
 Если в `tools/list` есть `run_bash`, передай пайп строкой в `arguments.script` вызова MCP `tools/call`. Пример ниже содержит параметры `tools/call` для профиля `examples/pipeline.yaml`.
 
 ```json

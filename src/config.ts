@@ -184,6 +184,7 @@ export const configSchema = z.object({
     validators: z.array(z.string().regex(moduleCallPattern)).default([]),
   }).strict()).optional(),
   "bash-policy": z.object({
+    shell: z.string().min(1).refine(value => !value.includes("\0"), "invalid shell executable").optional(),
     "external-commands": z.array(z.string().regex(commandNamePattern)).optional(),
     default: policyAction.default("deny"),
     "command-defaults": z.record(

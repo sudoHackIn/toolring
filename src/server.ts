@@ -415,7 +415,7 @@ class ConfiguredServer extends McpServer {
       }
       if (cfg["bash-policy"]) {
         this.tools.push(this.registerTool(bashToolName, {
-          description: "Run a pipeline of permitted commands and tools. Use an unquoted @stdin argument to insert one line from the preceding stage. Pass tool arguments as --name VALUE or one quoted JSON object. Use --field /path to pipe one value, or repeated --field alias=/path to pipe a JSON object."
+          description: 'Run a pipeline of permitted commands and tools. Use "$(command | filter)" in an argument to insert output from another permitted pipeline. Use an unquoted @stdin argument to insert one line from the preceding stage. Pass tool arguments as --name VALUE or one quoted JSON object. Use --field /path to pipe one value, or repeated --field alias=/path to pipe a JSON object.'
             + (cfg["allow-unpublished-tools"] ? " Use module.function from toolring_catalog to invoke a module directly. Its flags pass strings; use JSON for other types. Add --connection ALIAS for a bound call." : ""),
           inputSchema: z.object({
             script: z.string().min(1).max(64_000),

@@ -78,9 +78,11 @@ test("command policies plan raw argv and published command tools on every entry 
   }
   assert.equal(connections, 1);
   assert.ok((await pipe("printf other | lookup @stdin")).isError);
+  assert.ok((await pipe("lookup $(printf other)")).isError);
+  assert.ok((await pipe("printf $(read --name blocked)")).isError);
   assert.deepEqual((await callConfiguredTool(cfg, "lookup", ["sample"], { registry })).content, [{ type: "text", text: "sample" }]);
   assert.ok((await callConfiguredTool(cfg, "read_alias", ["value=other"], { registry })).isError);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
 });
 
 test("process stages execute transformed argv and validators can require confirmation", async t => {
@@ -150,7 +152,7 @@ test("a module owns its command even when the external allow-list includes the s
     read({ key }: { key: string }) { reads++; return "value-" + key; },
   })]]);
   const profile = {
-    "bash-policy": { "external-commands": ["printf", "cat"] },
+    "bash-policy": { "allowed-commands": ["printf", "cat"] },
     "tool-policy": {
       default: "allow", rules: [{ call: "service.read", when: { key: "private" }, action: "deny" }],
       operations: { "service.read": { validators: ["./test/fixtures/read-policy.mjs#check"] } },

@@ -5,7 +5,7 @@ connections:
     namespace: mobile
 
 bash-policy:
-  external-commands: [jq]
+  allowed-commands: [jq]
 
 tool-policy:
   default: deny

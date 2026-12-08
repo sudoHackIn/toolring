@@ -447,7 +447,7 @@ mcp-servers:
     url: https://sources.example.org/mcp
 allow-unpublished-tools: true
 bash-policy:
-  external-commands: [sort]
+  allowed-commands: [sort]
 tools: []
 ```
 
@@ -813,7 +813,7 @@ server's PATH, send this MCP tool call:
 
 The returned JSON is the fixture's build preview. The default shell is `bash`
 from the server's PATH. To use another POSIX-compatible shell, set its executable
-in the server profile, for example `bash-policy: {shell: /bin/sh, external-commands: [jq]}`.
+in the server profile, for example `bash-policy: {shell: /bin/sh, allowed-commands: [jq]}`.
 Adjacent external processes stream through pipes. A failure in any stage fails the group.
 A published tool name, including
 its configured prefix, invokes its existing handler. A name from the management
@@ -881,6 +881,21 @@ literal commands. Variable lookup uses only the supplied `vars` object.
 Double quotes preserve a single argument, including an empty string or
 spaces. Single quotes and an escaped dollar sign preserve the literal dollar.
 
+Use `"$(...)"` inside an argument to capture the output of a permitted pipeline.
+For example, `jenkins_build --job "$(jenkins_info --job mobile/app --field fullName)"`
+passes the selected job name as one argument. The nested pipeline starts with empty
+stdin. Toolring removes trailing LF characters, preserves embedded newlines and
+spaces, and passes the result literally. An unquoted substitution requires one
+nonempty value without whitespace or glob characters. Command names, tool option
+names, output selectors and module connection selectors must be known before execution.
+
+Nested stages share the profile's policies, the request's cancellation signal and
+the 32-stage limit. A dry run shows them alongside the receiving stage. During
+execution, Toolring checks the resolved arguments and requests any required
+approval before invoking the receiver. An inner failure stops that invocation.
+Captured output, resolved arguments and any upstream input buffered while crossing
+a substitution boundary are each limited to 256 KiB.
+
 Use a standalone, unquoted `@stdin` to take one argument from the previous
 stage, for example `jq -r '.namespace' | kubectl get pods -n @stdin`.
 The runner waits for the producer to succeed and accepts one nonempty UTF-8
@@ -935,7 +950,7 @@ receive their own flags verbatim.
 
 Supported shell syntax includes literal words, single and double quotes,
 backslash escapes, and up to 32 stages separated by unquoted pipes.
-Command substitutions, redirects, shell lists and assignments are unsupported.
+Redirects, shell lists, assignments and backtick substitutions are unsupported.
 The runner supplies each validated word as a separate shell argument.
 Each group of external processes has a 30-second timeout and a combined
 256 KiB limit on captured stdout and stderr. Intermediate process pipes stream;
@@ -970,7 +985,8 @@ The optional `--` after the command name forwards the remaining arguments
 verbatim, including flags that Toolring also recognizes. Place Toolring flags
 such as `--dry-run` before the command name in that form.
 
-Set `bash-policy: {external-commands: [jq]}` to allow `jq` with any arguments.
+Set `bash-policy: {allowed-commands: [jq]}` to allow `jq` with any arguments.
+The list also applies inside `$()`. Existing profiles may use the alias `external-commands`.
 An empty list enables pipelines consisting only of module commands and published
 tools (and direct calls if explicitly enabled). Each external stage is checked by
 executable name. Listing a module-owned command here still runs its adapter.
@@ -1053,7 +1069,7 @@ if (result.isError) throw new Error(JSON.stringify(result.content));
 Existing profiles can keep their explicit `command-policies` adapters, backend
 choices, Bash argument rules, `call-policy` scope and `operation-policies`.
 When migrating, move operation rules and validators into `tool-policy`, replace
-explicit command parsers with module-owned adapters, and use `external-commands`
+explicit command parsers with module-owned adapters, and use `allowed-commands`
 for the raw executables the profile permits.
 
 ## Config reference

@@ -71,7 +71,7 @@ export function guardMismatch(
     if (found) return `repeated option ${option.join("/")}`;
     found = true;
     const value = separator < 0 ? argv[++i] : word.slice(separator + 1);
-    if (separator < 0 && pending.has(i)) continue;
+    if (pending.has(i)) continue;
     if (value === undefined || (separator < 0 && value.startsWith("-"))) return `missing value for ${name}`;
     if (value !== equals) return `${name}: expected ${quoted(equals)}, got ${quoted(value)}`;
   }

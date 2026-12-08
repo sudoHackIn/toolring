@@ -37,13 +37,13 @@ export function parseWhenArgs(conditions: Condition[], argv: string[], slots: Re
   let tail: "pending" | "ambiguous" | undefined;
   let unknownOptions = false;
   for (let i = 0; i < argv.length; i++) {
-    if (slots.has(i)) {
+    const token = argv[i];
+    if (slots.has(i) && !token.startsWith("-")) {
       // A standalone dynamic word could become a flag or '--', changing the suffix.
       tail ??= "pending";
       unknownOptions = true;
       break;
     }
-    const token = argv[i];
     if (token === "--") {
       if (i + 1 < argv.length) tail ??= "ambiguous";
       break;
@@ -69,7 +69,7 @@ export function parseWhenArgs(conditions: Condition[], argv: string[], slots: Re
       continue;
     }
     if (values.has(name)) throw new Error(`repeated option ${name}`);
-    if (equals >= 0) values.set(name, token.slice(equals + 1));
+    if (equals >= 0) values.set(name, slots.has(i) ? pendingValue : token.slice(equals + 1));
     else {
       const value = argv[++i];
       if (value === undefined || value.startsWith("-")) throw new Error(`missing value for ${name}`);

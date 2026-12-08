@@ -165,6 +165,8 @@ const callPolicySchema = z.object({
   rules: z.array(callRule).default([]),
 }).strict();
 
+const externalCommandNames = z.array(z.string().regex(commandNamePattern)).optional();
+
 const operationPoliciesSchema = z.record(z.string().regex(qualifiedCallPattern), z.object({
     validators: policyValidators,
   }).strict());
@@ -185,7 +187,8 @@ export const configSchema = z.object({
   }).strict()).optional(),
   "bash-policy": z.object({
     shell: z.string().min(1).refine(value => !value.includes("\0"), "invalid shell executable").optional(),
-    "external-commands": z.array(z.string().regex(commandNamePattern)).optional(),
+    "allowed-commands": externalCommandNames,
+    "external-commands": externalCommandNames,
     default: policyAction.default("deny"),
     "command-defaults": z.record(
       z.string().regex(stageNamePattern).refine(name => name !== "__proto__", "unsupported command name"),
@@ -226,6 +229,16 @@ export type ModuleCall = z.infer<typeof moduleCallSchema>;
 export type NodeToolSpec = z.infer<typeof handlerToolSchema> | z.infer<typeof moduleToolSchema> | z.infer<typeof sequenceToolSchema>;
 export type ToolSpec = z.infer<typeof toolSchema>;
 export type ToolringConfig = z.infer<typeof configSchema>;
+
+export function externalCommandList(policy: ToolringConfig["bash-policy"]) {
+  const allowed = policy?.["allowed-commands"];
+  const legacy = policy?.["external-commands"];
+  if (allowed && legacy) {
+    throw new ConfigError("Specify only one of bash-policy.allowed-commands and its alias external-commands.");
+  }
+  if (allowed) return { source: "allowed-commands", commands: allowed };
+  if (legacy) return { source: "external-commands", commands: legacy };
+}
 
 /** New profiles always authorize the canonical operation across entry points. */
 export function effectiveCallPolicy(cfg: ToolringConfig) {
@@ -320,16 +333,19 @@ function validateToolSet(cfg: ToolringConfig, registry: ModuleRegistry): void {
   if (cfg["tool-policy"] && (cfg["call-policy"] || cfg["operation-policies"])) {
     throw new ConfigError("Use tool-policy on its own or retain the legacy call-policy and operation-policies.");
   }
-  for (const command of bash?.["external-commands"] ?? []) {
-    if (managementToolNames.has(command) || command === bashToolName || command === "toolring_help") {
-      throw new ConfigError(`bash-policy.external-commands: "${command}" is reserved by Toolring.`);
+  const list = externalCommandList(bash);
+  if (bash && list) {
+    for (const command of list.commands) {
+      if (managementToolNames.has(command) || command === bashToolName || command === "toolring_help") {
+        throw new ConfigError(`bash-policy.${list.source}: "${command}" is reserved by Toolring.`);
+      }
+    }
+    if (bash.default !== "deny" || bash.rules.length || bash.guards || bash["command-defaults"]) {
+      throw new ConfigError(`bash-policy.${list.source} cannot be combined with legacy Bash rules or defaults.`);
     }
   }
-  if (bash?.["external-commands"] && (bash.default !== "deny" || bash.rules.length || bash.guards || bash["command-defaults"])) {
-    throw new ConfigError("bash-policy.external-commands cannot be combined with legacy Bash rules or defaults.");
-  }
-  if ((cfg["tool-policy"] || bash?.["external-commands"] || cfg["command-connections"]) && cfg["command-policies"]) {
-    throw new ConfigError("Replace legacy command-policies with module adapters before using tool-policy, external-commands or command-connections.");
+  if ((cfg["tool-policy"] || list || cfg["command-connections"]) && cfg["command-policies"]) {
+    throw new ConfigError("Replace legacy command-policies with module adapters before using tool-policy, allowed-commands or command-connections.");
   }
   for (const alias of cfg["enabled-modules"] ?? []) {
     const problem = moduleAvailabilityError(alias, cfg, registry);

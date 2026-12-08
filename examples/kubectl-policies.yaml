@@ -12,7 +12,7 @@ connections:
 # В пайпе «kubectl get pod api | jq .metadata.name» kubectl разбирает
 # модуль k8s, а внешний jq разрешён с любыми аргументами.
 bash-policy:
-  external-commands: [jq]
+  allowed-commands: [jq]
 
 tool-policy:
   default: deny

@@ -17,10 +17,18 @@ test("parse literal argv, including quotes, empty words, escaped whitespace and 
     { command: "jq", argv: ["-r", ".items[] | .name"] }, { command: "c", argv: ["ab", "", "a b", "x;y", "a|b"] },
   ]);
   assert.deepEqual(parsePipeline('c "a\\qb" \\\n d')[0].argv, ["a\\qb", "d"]);
-  for (const script of ["", "| c", "c | ", "c || d", "c && d", "c; d", "c > out", "c $(x)", 'c "$var"',
+  for (const script of ["", "| c", "c | ", "c || d", "c && d", "c; d", "c > out", 'c "$var"',
     "c *.txt", "c `x`", "c 'open", 'c "open', "c \\", "c\nd", "/bin/c", "A=x cmd", "c \0"]) {
     assert.throws(() => parsePipeline(script), Error, script);
   }
+});
+
+test("command substitution parses only argument expressions and shares the stage limit", () => {
+  for (const script of ["$(c) arg", 'c "$( )"', "c $(x", "c $(x; y)", "c $(x > y)", "c $(x && y)", "c `x`"]) {
+    assert.throws(() => parsePipeline(script), Error, script);
+  }
+  assert.throws(() => parsePipeline("c $(".repeat(32) + "c" + ")".repeat(32)), /32 stages/);
+  assert.deepEqual(parsePipeline("c '$(literal)' \"$VAR\"", { VAR: "$(literal)" })[0].argv, ["$(literal)", "$(literal)"]);
 });
 
 const profile = {
@@ -124,6 +132,97 @@ test("process receives the exact variable value checked by the policy", { skip: 
   assert.ok((await run("printf %s '$V'", { V: "a | b" })).isError);
 });
 
+test("substitution captures one literal argument, trims final LF and isolates stdin", { skip: process.platform === "win32" }, async t => {
+  const { run } = await fixture(t, JSON.stringify({
+    ...profile, "bash-policy": { shell: "/bin/sh", "allowed-commands": ["printf", "cat", "grep"] },
+    tools: [...profile.tools, { name: "lines", description: "Stream text", call: "demo.lines" }],
+  }));
+  const literal = 'one\ntwo; "$(unexpanded)" | *';
+  const result = await run('build_job --name=pre"$(printf \'%s\\n\\n\' "$VALUE" | cat)"-$(printf end)', { VALUE: literal });
+  assert.deepEqual(result.content, [{ type: "text", text: "pre" + literal + "-end" }]);
+  const external = await run('printf %s "$(printf %s "$VALUE")"', { VALUE: literal });
+  assert.deepEqual(external.content, [{ type: "text", text: literal }]);
+  for (const [script, expected] of [
+    ['printf "<%s>" "$(printf \'\')"', "<>"],
+    ['printf %s "$(printf %s "$(lines)")"', "streamed"],
+    ['printf "hello world" | grep "$(printf %s world)"', "hello world\n"],
+    ['printf pipe | printf "%s:%s" @stdin "$(cat)"', "pipe:"],
+    ['build_job --name "$(printf %s --literal)"', "--literal"],
+  ]) assert.deepEqual((await run(script)).content, [{ type: "text", text: expected }], script);
+  for (const script of ["printf %s $(tap)", 'printf %s "$(printf \'\\0\')"', 'printf %s "$(printf \'\\377\')"']) {
+    assert.ok((await run(script)).isError, script);
+  }
+});
+
+test("both command list spellings govern external stages inside and outside substitutions", async t => {
+  for (const key of ["allowed-commands", "external-commands"]) {
+    const { run } = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { [key]: ["ls"] } }), { dryRun: true });
+    assert.ok(!(await run('build_job --name "$(ls)"')).isError);
+    for (const script of ["cat", 'build_job --name "$(cat)"']) {
+      const result = await run(script);
+      assert.ok(result.isError);
+      assert.match(JSON.stringify(result.structuredContent), new RegExp(key));
+    }
+    const empty = await fixture(t, JSON.stringify({ ...profile, "bash-policy": { [key]: [] } }), { dryRun: true });
+    assert.ok((await empty.run('build_job --name "$(ls)"')).isError);
+    assert.ok(!(await empty.run("tap")).isError);
+  }
+  assert.throws(() => parseConfig('tools: []\nbash-policy: {allowed-commands: [], external-commands: [ls]}'),
+    /only one.*allowed-commands.*external-commands/);
+});
+
+test("preflight covers every substitution and dry-run never invokes or confirms one", async t => {
+  const { client, run, calls, prompts } = await fixture(t);
+  for (const script of [
+    'tap | printf %s "$(missing)"', 'printf %s "$(tap)" "$(missing)"', 'missing "$(tap)"',
+    'printf %s "$(toolring_call)"', 'build_job --field="$(tap)" --name ok',
+  ]) assert.ok((await run(script)).isError, script);
+  const preview = await client.callTool({ name: "run_bash", arguments: { script: 'build_job --name "$(approve)"', dryRun: true } });
+  const { stages } = preview.structuredContent as { stages: { command: string; action: string; argv: string[] }[] };
+  assert.deepEqual(stages.map(s => [s.command, s.action]), [["approve", "confirm"], ["build_job", "pending"]]);
+  assert.match(stages[1].argv[0], /approve/);
+  assert.deepEqual(prompts, []);
+  assert.ok((await run('build_job --name "$(approve)"')).isError);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(calls, []);
+});
+
+test("computed arguments are checked against exact argv and call policies before approval", { skip: process.platform === "win32" }, async t => {
+  const { run, prompts, accept } = await fixture(t, JSON.stringify({
+    ...profile, "bash-policy": { rules: [
+      { command: "tap", action: "allow" }, { command: "printf", argv: ["-"], action: "allow" },
+      { command: "printf", argv: ["%s%s", "-", "published job"], action: "confirm" },
+      { command: "build_job", action: "allow" },
+    ] },
+  }));
+  const script = 'printf %s%s $(printf -) "$(tap)"';
+  assert.ok((await run(script)).isError);
+  assert.match(prompts[0], /published job/);
+  accept();
+  assert.deepEqual((await run(script)).content, [{ type: "text", text: "-published job" }]);
+  assert.ok((await run('printf %s%s $(printf -) wrong"$(tap)"')).isError);
+  assert.equal(prompts.length, 2);
+  const restricted = await fixture(t);
+  assert.ok((await restricted.run('build_job --name "$(printf private)"')).isError);
+  assert.ok((await restricted.run('build_job --name "$(missing)"')).isError);
+  assert.deepEqual(restricted.calls, []);
+});
+
+test("failed or oversized substitutions stop before invoking the receiver", async t => {
+  const { run, calls } = await fixture(t, JSON.stringify({
+    ...profile, "bash-policy": { "allowed-commands": [] },
+    tools: [...profile.tools, { name: "details", description: "Large result", call: "demo.details" }],
+  }));
+  const expression = "$(details --field padding)";
+  const tooLarge = await run('build_job --name "' + expression.repeat(4) + '"');
+  assert.ok(tooLarge.isError);
+  assert.match(JSON.stringify(tooLarge.content), /256 KiB/);
+  const failed = await run('build_job --name "$(details --field missing)"');
+  assert.ok(failed.isError);
+  assert.match(JSON.stringify(failed.content), /Missing output field/);
+  assert.deepEqual(calls, Array(5).fill("details"));
+});
+
 test("a profile can run external stages through a POSIX shell without Bash on PATH", { skip: process.platform === "win32" }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "pipeline shell "));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -132,7 +231,7 @@ test("a profile can run external stages through a POSIX shell without Bash on PA
   await symlink("/bin/cat", join(dir, "cat"));
   for (const command of ["printf", "grep", "false"]) await symlink("/usr/bin/" + command, join(dir, command));
   const { run } = await fixture(t, JSON.stringify({
-    "bash-policy": { shell, "external-commands": ["printf", "grep", "cat", "false"] },
+    "bash-policy": { shell, "allowed-commands": ["printf", "grep", "cat", "false"] },
     tools: [{ name: "lines", description: "Stream text", call: "demo.lines" }],
   }), { env: { PATH: dir } });
   const value = "a | b; $(literal)";

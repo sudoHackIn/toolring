@@ -50,15 +50,16 @@ export function parseToolTokens(spec: Pick<ToolSpec, "name"> & Partial<Pick<Tool
     if (!selector && (!name || (spec.params && !param))) throw new Error(`Unknown option "--${name}" for tool "${spec.name}".`);
     let value: string;
     if (equals >= 0) value = token.slice(equals + 1);
-    else if (param?.type === "boolean" && !selector && !markers.includes(i + 1) && !["true", "false"].includes(tokens[i + 1])) value = "true";
+    else if (param?.type === "boolean" && !selector && (!markers.includes(i + 1) || tokens[i + 1].startsWith("-"))
+      && !["true", "false"].includes(tokens[i + 1])) value = "true";
     else {
       value = tokens[++i];
       if (value === undefined || value.startsWith("--") || spec.params?.some(p => p.aliases?.includes(value))) throw new Error(`Missing value for --${name}. Use --${name}=VALUE for a value starting with --.`);
-      if (markers.includes(i)) {
-        if (selector) throw new Error("--field requires a literal output selector.");
-        if (!spec.params && name === "connection") throw new Error("--connection must be supplied before the pipeline runs.");
-        stdinArgs.push(argv.length);
-      }
+    }
+    if (markers.includes(i)) {
+      if (selector) throw new Error("--field requires a literal output selector.");
+      if (!spec.params && name === "connection") throw new Error("--connection must be supplied before the pipeline runs.");
+      stdinArgs.push(argv.length);
     }
     if (selector) fields.push(parseField(value));
     else argv.push(`--${name}=${value}`);

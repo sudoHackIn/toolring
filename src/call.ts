@@ -1,7 +1,7 @@
 import { prepareMcpServers, closeMcpServers } from "./mcp-servers.js";
 import { configDirectory } from "./modules.js";
 import { z } from "zod";
-import { commandToolSchema, type ToolSpec, moduleArgsSchema, moduleCallSchema, pipelineModuleAlias, prefixedName, type ToolringConfig } from "./config.js";
+import { commandToolSchema, externalCommandList, type ToolSpec, moduleArgsSchema, moduleCallSchema, pipelineModuleAlias, prefixedName, type ToolringConfig } from "./config.js";
 import { prepareConnections } from "./connections.js";
 import { buildZodShape, parseInput } from "./schema.js";
 import { parseToolTokens } from "./pipeline-io.js";
@@ -56,7 +56,7 @@ export async function callConfiguredTool(
   const directAlias = pipelineModuleAlias(name, cfg);
   const planners = await preparePlanners(cfg, opts, connections, !spec && !directAlias);
   const owned = planners.nativeCommands.has(name);
-  const native = !spec && (owned || !directAlias && cfg["bash-policy"]?.["external-commands"]?.includes(name));
+  const native = !spec && (owned || !directAlias && externalCommandList(cfg["bash-policy"])?.commands.includes(name));
   if (native) {
     const bash = cfg["bash-policy"];
     if (bash) {

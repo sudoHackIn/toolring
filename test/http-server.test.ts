@@ -96,7 +96,7 @@ test("serve over HTTP isolates client sessions, shares reloads and supports a lo
   await local.connect(new StdioClientTransport({ command: process.execPath, args: [cli, "serve", localProfile] }));
   t.after(() => local.close());
   const result = await local.callTool({ name: "run_bash", arguments: {
-    script: "pod.run_bash --script 'text.normalizeWhitespace --text hello' | text.normalizeWhitespace --text @stdin",
+    script: "pod.run_bash --script 'progress --label hello' | progress --label @stdin",
   } });
   assert.deepEqual(result.content, [{ type: "text", text: "hello" }]);
 

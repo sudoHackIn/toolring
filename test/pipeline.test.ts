@@ -614,7 +614,7 @@ test("direct call policy also controls unpublished stages before execution and a
 });
 
 test("structured output takes precedence, projections preserve JSON types, and ambiguous output fails", () => {
-  const spec = parseConfig("tools: [{name: demo, description: demo, call: json.format}]").tools[0];
+  const spec = parseConfig("tools: [{name: demo, description: demo, command: demo}]").tools[0];
   const fields = (path: string) => parseToolTokens(spec, ["--field", path]).fields;
   const structuredContent = { "a/b": [{ "~": null }], text: "value" };
   const result = { structuredContent, content: [{ type: "text" as const, text: "display only" }] };
@@ -973,6 +973,7 @@ test("when config rejects empty or mixed predicates and non-process rules", () =
   for (const command of ["normalize", "text.normalizeWhitespace"]) {
     assert.throws(() => parseConfig(JSON.stringify({
       "allow-unpublished-tools": true,
+      modules: { text: "./fixture.mjs" },
       tools: [{ name: "normalize", call: "text.normalizeWhitespace", description: "Normalize text" }],
       "bash-policy": { rules: [{ command, when: valid, action: "allow" }] },
     })), /external command/);

@@ -87,6 +87,25 @@ importers:
         specifier: ^5.8.0
         version: 5.9.3
 
+  modules/ssh:
+    dependencies:
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
+    devDependencies:
+      '@sudohackin/toolring-catalog-gen':
+        specifier: workspace:*
+        version: link:../../packages/catalog-gen
+      '@sudohackin/toolring-mcp':
+        specifier: workspace:*
+        version: link:../..
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.5
+      typescript:
+        specifier: ^5.8.0
+        version: 5.9.3
+
   packages/catalog-gen:
     devDependencies:
       '@types/node':

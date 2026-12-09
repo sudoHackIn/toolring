@@ -8,7 +8,7 @@ import { z } from "zod";
 import { bashWhen } from "./bash-when.js";
 import { argumentPattern, commandMatch, optionRequirement } from "./argv-policy.js";
 import { parseToolTokens } from "./pipeline-io.js";
-import { builtinModules, isModulePackage, moduleAvailabilityError, moduleAliasPattern, splitModuleCall, type ModuleRegistry } from "./modules.js";
+import { emptyRegistry, isModulePackage, moduleAvailabilityError, moduleAliasPattern, splitModuleCall, type ModuleRegistry } from "./modules.js";
 
 /* ------------------------------------------------------------------ */
 /* Schema                                                              */
@@ -305,7 +305,7 @@ export class ConfigError extends Error {
 }
 
 /** Parse a YAML or JSON config string into a validated ToolringConfig. */
-export function parseConfig(raw: string, registry: ModuleRegistry = builtinModules): ToolringConfig {
+export function parseConfig(raw: string, registry: ModuleRegistry = emptyRegistry): ToolringConfig {
   let data: unknown;
   try {
     data = parseYaml(raw);

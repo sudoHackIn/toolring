@@ -10,3 +10,4 @@ dist-test/
 .pnpm-store/
 modules/postgres/src/operation-metadata.generated.ts
 modules/k8s/src/operation-metadata.generated.ts
+modules/ssh/src/operation-metadata.generated.ts

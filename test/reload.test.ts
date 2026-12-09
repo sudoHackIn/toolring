@@ -51,7 +51,7 @@ tools:
   assert.equal(client.getServerCapabilities()?.tools?.listChanged, true);
   assert.deepEqual(await toolNames(), ["toolring_catalog", "toolring_reload", "work"]);
 
-  const direct = { name: "toolring_call", arguments: { call: "text.normalizeWhitespace", args: { text: " x " } } };
+  const direct = { name: "toolring_call", arguments: { call: "staged.version" } };
   assert.ok((await client.callTool(direct)).isError);
 
   let started = false;
@@ -89,7 +89,7 @@ tools:
   const work = tools.find(tool => tool.name === "demo_work");
   assert.equal(work?.description, "Print the supplied value");
   const catalog = await client.callTool({ name: "toolring_catalog" });
-  assert.deepEqual(catalog.content, [{ type: "text", text: JSON.stringify({ modules: ["json", "staged", "text"] }) }]);
+  assert.deepEqual(catalog.content, [{ type: "text", text: JSON.stringify({ modules: ["staged"] }) }]);
   const staged = await client.callTool({ name: "toolring_call", arguments: { call: "staged.version" } });
   assert.deepEqual(staged.content, [{ type: "text", text: "staged version" }]);
   assert.deepEqual(work.inputSchema.required, ["message"]);

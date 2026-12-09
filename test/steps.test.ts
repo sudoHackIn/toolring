@@ -12,17 +12,17 @@ import { ConfigError, parseConfig } from "../src/config.js";
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 
 test("sequence configuration requires a nonempty list of module calls", () => {
-  const steps = [{ call: "text.normalizeWhitespace" }];
+  const steps = [{ call: "fixture.first" }];
   function config(fields: Record<string, unknown>) {
-    return JSON.stringify({ tools: [{ name: "sequence", description: "Sequence", ...fields }] });
+    return JSON.stringify({ modules: { fixture: "./fixture.mjs" }, tools: [{ name: "sequence", description: "Sequence", ...fields }] });
   }
   for (const fields of [
     { steps: [] },
     { steps, command: "echo" },
     { steps, handler: "./handler.mjs" },
-    { steps, call: "text.normalizeWhitespace" },
+    { steps, call: "fixture.first" },
     { steps, connection: "wrong_level" },
-    { steps: [{ call: "text.normalizeWhitespace", args: [] }] },
+    { steps: [{ call: "fixture.first", args: [] }] },
   ]) {
     assert.throws(() => parseConfig(config(fields)), ConfigError);
   }

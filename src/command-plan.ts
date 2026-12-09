@@ -7,7 +7,7 @@ import {
   prefixedName, type ModuleCall, type ToolSpec, type ToolringConfig,
 } from "./config.js";
 import type { OperationValidator, PolicyVerdict, CommandAdapter, CommandValidation, ModuleCommandAdapter } from "./module-contract.js";
-import { builtinModules, configDirectory, fileModuleLoader, resolveModuleLoader, splitModuleCall, type ModuleRegistry } from "./modules.js";
+import { emptyRegistry, configDirectory, fileModuleLoader, resolveModuleLoader, splitModuleCall, type ModuleRegistry } from "./modules.js";
 import { buildZodShape } from "./schema.js";
 
 type Destination = { kind: "process"; argv: string[] }
@@ -112,7 +112,7 @@ export async function preparePlanners(
   async function load(alias: string) {
     let exports = loaded.get(alias);
     if (!exports) {
-      exports = await resolveModuleLoader(alias, configDirectory(opts.configPath), cfg, opts.registry ?? builtinModules)();
+      exports = await resolveModuleLoader(alias, configDirectory(opts.configPath), cfg, opts.registry ?? emptyRegistry)();
       loaded.set(alias, exports);
     }
     return exports;
@@ -185,7 +185,7 @@ export async function preparePlanners(
   };
 
   const nativeCommands = new Map<string, { module?: string; connection?: string }>();
-  const registry = opts.registry ?? builtinModules;
+  const registry = opts.registry ?? emptyRegistry;
   // Profiles exposing only named tools can keep their unbound module imports lazy.
   const discoverAll = discoverNativeCommand || cfg["bash-policy"] || cfg["tool-policy"] || cfg["command-connections"]
     || cfg.tools.some(tool => tool.command && commandNamePattern.test(tool.command));

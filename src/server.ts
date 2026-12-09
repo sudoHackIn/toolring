@@ -20,7 +20,7 @@ import { runPipeline } from "./pipeline.js";
 import { preparePlanners, reviewTarget, type CommandPlan } from "./command-plan.js";
 import { buildArgv, executeCommand } from "./executor.js";
 import {
-  builtinModules, configDirectory, fileModuleLoader, resolveModuleLoader, splitModuleCall,
+  emptyRegistry, configDirectory, fileModuleLoader, resolveModuleLoader, splitModuleCall,
   type ModuleLoader, type ModuleRegistry,
 } from "./modules.js";
 import {
@@ -283,7 +283,7 @@ function createNodeHandler(
   opts: ExecutionOptions, connections: ReadonlyMap<string, PreparedConnection>, toolValidators?: string[],
 ) {
   const configDir = configDirectory(opts.configPath);
-  const registry = opts.registry ?? builtinModules;
+  const registry = opts.registry ?? emptyRegistry;
   const targets = calls.map(call => resolveNodeTarget(call, configDir, cfg, registry, connections, opts.upstreams));
   const moduleTargets = calls.filter((call): call is ModuleCall => "call" in call);
   const policy = effectiveCallPolicy(cfg);
@@ -311,7 +311,7 @@ export function createToolHandler(
 ): (args: Record<string, unknown>, request?: ToolRequest) => Promise<CallToolResult> {
   if (!("name" in spec)) {
     if (!cfg["allow-unpublished-tools"]) throw new Error("Direct module calls require allow-unpublished-tools: true.");
-    validateModuleCall(spec, cfg, opts.registry ?? builtinModules, spec.call);
+    validateModuleCall(spec, cfg, opts.registry ?? emptyRegistry, spec.call);
     return createNodeHandler(cfg, callToolName, [spec], false, opts, connections);
   }
   if (spec.command !== undefined) {
@@ -431,7 +431,7 @@ class ConfiguredServer extends McpServer {
         }, async ({ script, vars, dryRun, stopOnError }, request) => {
           try {
             return await runPipeline(cfg, script, {
-              dryRun: opts.dryRun || dryRun, stopOnError, env: opts.env, signal: request.signal, vars, registry: opts.registry ?? builtinModules,
+              dryRun: opts.dryRun || dryRun, stopOnError, env: opts.env, signal: request.signal, vars, registry: opts.registry ?? emptyRegistry,
               confirm: plan => confirmInvocation(plan, this.server, request),
               planCommand: opts.planCommand, reviewOperations: opts.reviewOperations, nativeCommands: opts.nativeCommands,
               invoke: (target, args, confirm, pipeOutput, stream, preparedCommand, operationReview) => {
@@ -497,7 +497,7 @@ export async function prepareServerRuntime(active: ToolringConfig, opts: CreateS
       inputSchema: z.object({ module: z.string().optional().describe("Exact alias from the module list") }).strict(),
     }, async ({ module }, request): Promise<CallToolResult> => {
       try {
-        const catalog = await inspectCatalog(module, active, opts.registry ?? builtinModules, configPath, connections, upstreams, request.signal);
+        const catalog = await inspectCatalog(module, active, opts.registry ?? emptyRegistry, configPath, connections, upstreams, request.signal);
         return { content: [{ type: "text", text: JSON.stringify(catalog) }] };
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };

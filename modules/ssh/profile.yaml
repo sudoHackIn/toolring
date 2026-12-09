@@ -1,0 +1,24 @@
+modules:
+  ssh: "@sudohackin/toolring-ssh"
+
+connections:
+  billing:
+    module: ssh
+    host: billing.example.invalid
+    user: billing
+    commands:
+      logs: [journalctl, --user, --unit=billing-api.service, --no-pager, --lines=100]
+      count_lines:
+        - [journalctl, --user, --unit=billing-api.service, --no-pager, --lines=100]
+        - [wc, -l]
+
+tools:
+  - name: billing_read
+    description: Read recent billing logs or count their lines on the billing host
+    call: ssh.exec
+    connection: billing
+    params:
+      - { name: command, required: true, enum: [logs, count_lines] }
+
+bash-policy:
+  external-commands: [wc]

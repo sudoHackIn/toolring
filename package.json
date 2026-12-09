@@ -1,6 +1,6 @@
 {
   "name": "@sudohackin/toolring-mcp",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Expose CLI commands and Node.js handlers as MCP tools and control their use in Bash pipelines with YAML policies.",
   "type": "module",
   "bin": {
@@ -30,8 +30,9 @@
   "scripts": {
     "build": "pnpm run build:core && pnpm --filter \"./packages/*\" --filter \"./modules/*\" run build",
     "build:test": "tsc -p tsconfig.test.json",
-    "test": "node scripts/run-tests.mjs && pnpm --filter @sudohackin/toolring-catalog-gen test && pnpm --filter @sudohackin/toolring-k8s test && pnpm --filter @sudohackin/toolring-postgres test",
+    "test": "node scripts/run-tests.mjs && pnpm --filter @sudohackin/toolring-catalog-gen test && pnpm --filter @sudohackin/toolring-k8s test && pnpm --filter @sudohackin/toolring-postgres test && pnpm --filter @sudohackin/toolring-ssh test",
     "prepack": "pnpm run build:core",
+    "prebuild:core": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build:core": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('src/default-tools.yaml', 'dist/default-tools.yaml')\"",
     "version:packages": "changeset version && node scripts/sync-manifest-version.mjs"
   },

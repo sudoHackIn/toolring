@@ -120,7 +120,7 @@ test("enabled-modules must resolve, including references from tools, steps and c
   assert.throws(() => parseConfig("enabled-modules: [missing]\ntools: []"), /enabled-modules.*unknown module alias "missing"/);
   for (const tool of [{ call: "json.format" }, { steps: [{ call: "json.format" }] }]) {
     assert.throws(() => parseConfig(JSON.stringify({
-      "enabled-modules": ["text"], tools: [{ name: "format", description: "Format", ...tool }],
+      modules: { json: "./fixture.mjs" }, "enabled-modules": [], tools: [{ name: "format", description: "Format", ...tool }],
     })), /Tool "format".*module "json" is not enabled/);
   }
   assert.throws(() => parseConfig("enabled-modules: []\nconnections: {db: {module: json}}\ntools: []"),

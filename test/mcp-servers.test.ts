@@ -36,7 +36,8 @@ test("remote tools use the unpublished catalog, caller, policies and pipeline", 
   const log = join(dir, "calls");
   const profile = {
     "mcp-servers": { pod: { command: process.execPath, args: [resolve("test/fixtures/mcp-upstream.mjs"), log] } },
-    "allow-unpublished-tools": true, "enabled-modules": ["pod", "text"],
+    modules: { services: resolve("examples/tools/status.mjs") },
+    "allow-unpublished-tools": true, "enabled-modules": ["pod", "services"],
     "bash-policy": { "external-commands": [] },
     "tool-policy": { default: "allow", rules: [{ call: "pod.find-files.v1", action: "deny", when: { value: "forbidden" } }] },
     tools: [],
@@ -45,7 +46,7 @@ test("remote tools use the unpublished catalog, caller, policies and pipeline", 
   const call = (name: string, args = {}) => client.request({ method: "tools/call", params: { name, arguments: args } }, CallToolResultSchema);
   const remote = (op: string, value: string) => call("toolring_call", { call: op, args: { value } });
   assert.ok(!(await client.listTools()).tools.some(tool => tool.name.startsWith("pod.")));
-  assert.deepEqual(JSON.parse(text(await call("toolring_catalog"))).modules, ["pod", "text"]);
+  assert.deepEqual(JSON.parse(text(await call("toolring_catalog"))).modules, ["pod", "services"]);
   assert.equal((await remote("pod.find-files.v1", "forbidden")).isError, true);
   assert.equal((await call("run_bash", { script: "pod.find-files.v1 --value forbidden" })).isError, true);
   assert.equal((await call("run_bash", { script: "pod.find-files.v1 --value ok", dryRun: true })).isError, undefined);
@@ -60,8 +61,8 @@ test("remote tools use the unpublished catalog, caller, policies and pipeline", 
   assert.equal(ops.length, 3);
   assert.equal(ops[0].inputSchema.properties.value.type, "string");
   assert.deepEqual((await remote(ops[1].call, "spaced")).structuredContent, { value: "spaced" });
-  const result = await call("run_bash", { script: "pod.find-files.v1 --value local --field value | text.normalizeWhitespace --text @stdin" });
-  assert.equal(text(result), "local");
+  const result = await call("run_bash", { script: "pod.find-files.v1 --value api --field value | services.status --service @stdin" });
+  assert.equal(text(result), "api: ready");
   const failed = await call("run_bash", { script: "pod.fail | pod.find-files.v1" });
   assert.ok(failed.isError);
   assert.match(text(failed), /fixture failed/);
@@ -77,7 +78,7 @@ test("remote tools use the unpublished catalog, caller, policies and pipeline", 
   assert.deepEqual((await disabled.callTool({ name: "find", arguments: { value: "published" } })).structuredContent, { value: "published" });
   assert.equal((await disabled.callTool({ name: "find", arguments: { value: "forbidden" } })).isError, true);
 
-  const excluded = await localClient(t, { ...profile, "enabled-modules": ["text"] });
+  const excluded = await localClient(t, { ...profile, "enabled-modules": ["services"] });
   assert.equal((await excluded.callTool({ name: "toolring_catalog", arguments: { module: "pod" } })).isError, true);
   assert.equal((await excluded.callTool({ name: "toolring_call", arguments: { call: "pod.find-files.v1" } })).isError, true);
 });
@@ -108,7 +109,7 @@ test("CLI calls a Streamable HTTP upstream and closes the session", async t => {
 });
 
 test("upstream aliases are unique and require an unambiguous transport", () => {
-  const parse = (alias: string, settings: object) => parseConfig(JSON.stringify({ tools: [], "mcp-servers": { [alias]: settings } }));
+  const parse = (alias: string, settings: object) => parseConfig(JSON.stringify({ tools: [], modules: { text: "./local.mjs" }, "mcp-servers": { [alias]: settings } }));
   assert.throws(() => parse("text", { command: "test" }), /conflicts/);
   assert.throws(() => parse("pod", { command: "test", url: "https://example.org/mcp" }), /Invalid config/);
   assert.throws(() => parse("pod", { url: "file:///tmp/example" }), /Invalid config/);

@@ -11,9 +11,19 @@ description: Используй при создании и изменении YA
 
 ## Пример профиля
 
-Этот профиль публикует встроенную функцию `json.format` как `format_json`. Её можно вызвать напрямую или передать результат в `jq -r .name` через `run_bash`.
+Этот профиль публикует локальную функцию `json.format` как `format_json`. Её можно вызвать напрямую или передать результат в `jq -r .name` через `run_bash`.
+
+Сохрани обработчик рядом с профилем в `format.mjs`.
+
+```js
+export function format({ text }) {
+  return JSON.stringify(JSON.parse(text), null, 2);
+}
+```
 
 ```yaml
+modules:
+  json: ./format.mjs
 tools:
   - name: format_json
     description: Отформатировать строку JSON

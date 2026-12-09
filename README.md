@@ -368,7 +368,7 @@ For direct Kubernetes API access using an existing kubeconfig, see
 
 Declare each custom alias under `modules`, then select a named export with
 `call: alias.function`. The source can be a relative file, an absolute file, or
-an installed npm package. Built-in modules are available directly by name.
+an installed npm package.
 
 ```yaml
 modules:
@@ -383,11 +383,6 @@ tools:
     params:
       - { name: service, enum: [api, worker], required: true }
 
-  - name: normalize_text
-    description: Trim and collapse whitespace in text
-    call: text.normalizeWhitespace
-    params:
-      - { name: text, required: true }
 ```
 
 The module contract is a named JavaScript function export, such as
@@ -419,13 +414,10 @@ example, `call: reports.check_db` with `connection: pg_read` loads
 module validates the settings and provides the client. Calls using the same
 connection alias share the client. The operation must accept that client's type.
 
-| Built-in function | Parameters | Result |
-|---|---|---|
-| `text.normalizeWhitespace` | `text` (string) | Text with trimmed edges and collapsed whitespace |
-| `json.format` | `text` (JSON string) | Indented JSON text |
-
-The aliases `text` and `json` are reserved. See [examples/modules.yaml](examples/modules.yaml)
-for a runnable configuration with a local module and both built-ins.
+Profiles that used the former built-ins `text.normalizeWhitespace` or
+`json.format` must now declare the corresponding aliases in `modules` and
+supply those exports, or switch their pipelines to local tools.
+[Local module example](examples/modules.yaml)
 
 ### Discover modules from an MCP client
 
@@ -496,9 +488,9 @@ Restart Toolring after changing the upstream settings.
 ### Call a module function directly with `toolring_call`
 
 Starting in **0.2.0**, an operator can enable direct calls to named function
-exports from built-in modules, the shared registry and local YAML modules.
+exports from the shared registry and local YAML modules.
 The default is off. Set the top-level YAML boolean `allow-unpublished-tools: true`
-to register `toolring_call`, even when `tools: []`.
+to register `toolring_call` and `run_bash`, even when `tools: []`.
 
 To try the Jenkins fixture from a built checkout, save this as
 `examples/jenkins/discovery.yaml` and start
@@ -610,7 +602,7 @@ The profile can use `call: jenkins.buildStatus` directly in a tool entry with
 its name, description, and params. The registry's default export maps
 snake_case aliases to loader functions that resolve to modules with named
 exports. Node resolves package imports from the registry's own location.
-Aliases must be unique across the built-in modules, the shared registry, and
+Aliases must be unique across the shared registry and
 the profile's `modules` map.
 
 `serve`, `call`, `validate`, and `inspect` accept `--registry`. A relative registry
@@ -625,25 +617,26 @@ Try the shared registry from a built checkout with
 
 ### Select modules for a profile
 
-`enabled-modules` lists the built-in, registry, and YAML module aliases available
+`enabled-modules` lists the registry, upstream MCP, and YAML module aliases available
 to the profile. An omitted list enables all registered and YAML aliases for
 compatibility. An empty list disables every module. The catalog, published tools,
 connections, direct calls and Bash stages all use this selection.
 
 ```yaml
-enabled-modules: [text]
+modules:
+  services: ./examples/tools/status.mjs
+enabled-modules: [services]
 allow-unpublished-tools: true
 call-policy:
   default: deny
   rules:
-    - { call: text.normalizeWhitespace, action: allow }
+    - { call: services.status, action: allow }
     - { call: postgres.describeTable, action: allow }
 tools: []
 ```
 
-With this file saved as `toolring.yaml`, run
-`toolring call text.normalizeWhitespace 'text= hello   world '`. The result is
-`hello world`. Running `toolring inspect` succeeds and prints a warning on stderr
+With this file saved as `toolring.yaml` in the repository root, run
+`toolring call services.status service=api`. The result is `api: ready`. Running `toolring inspect` succeeds and prints a warning on stderr
 for the dormant PostgreSQL rule. Enabling an unknown alias, or using a disabled
 module in a published tool, sequence or connection, is a configuration error.
 
@@ -1138,7 +1131,7 @@ for the raw executables the profile permits.
 | `prefix` | string | — | Tool name prefix, e.g. `ffmpeg` → `ffmpeg_probe` |
 | `env` | map | — | Extra env vars for every spawned command |
 | `modules` | map | — | Map snake_case aliases to JavaScript file paths or installed npm package names |
-| `enabled-modules` | array | all available aliases | Select the built-in, registered, and YAML-declared modules this profile can use |
+| `enabled-modules` | array | all available aliases | Select the registered, upstream MCP, and YAML-declared modules this profile can use |
 | `connections` | map | — | Named settings validated by the selected module's schema |
 | `tools` | array | *required* | The tools to expose |
 
@@ -1152,7 +1145,7 @@ Choose exactly one of `command`, `handler`, `call`, and `steps` per tool.
 | `description` | string | *required* | What the tool does — the agent reads this |
 | `command` | string | — | Executable to run (resolved from PATH) |
 | `handler` | string | — | Local `.mjs` file with a default function export |
-| `call` | string | — | Named function export in a local, registered, or built-in module, in `alias.function` form |
+| `call` | string | — | Named function export in a local or registered module, in `alias.function` form |
 | `connection` | string | — | For `call` tools, name of a configured connection whose client is passed to the function |
 | `steps` | array | — | Ordered list of module calls, each with `call` and optional `connection` |
 | `args` | array | `[]` | Command-only. Literal argv tokens before any params |
@@ -1231,6 +1224,13 @@ full permissions of the process running the tool through MCP or the CLI.
 
 ### Project-scoped SSH commands
 
+The optional `@sudohackin/toolring-ssh` package runs named commands from a
+connection profile and streams their stdout. A connection with `allowArbitraryCommands: true`
+also accepts a remote shell script or an executable and its arguments at call time. Use `toolring call` for a shell pipe,
+`run_bash` for a Toolring pipeline, or declare a multi-stage pipeline on the
+remote host. [SSH setup and examples](modules/ssh/README.md)
+
+
 Keep the tool definitions in the project's YAML profile and start the project's
 MCP server with that file. For example, `toolring serve examples/billing-ssh.yaml`
 publishes `billing_restart_api` with zero parameters. Its SSH destination and
@@ -1278,22 +1278,22 @@ node scripts/e2e.mjs   # full MCP protocol test over stdio
 CI runs the unit suite on a 3-OS × 4-Node matrix and the E2E protocol test
 on all three OSes.
 
-### Publishing the CLI and PostgreSQL module
+### Publishing the CLI and service modules
 
-Run **Actions → Release → Run workflow** on `main` to build and test all three release packages.
-Download the `npm-packages` artifact for the three tested tarballs.
+Run **Actions → Release → Run workflow** on `main` to build and test all four release packages.
+Download the `npm-packages` artifact for the four tested tarballs.
 
 For a change to any workspace package, run `pnpm changeset`, choose the
 release type and commit the generated Markdown file with the change.
 Run `pnpm version:packages` to apply pending changesets. The CLI, catalog
-generator, PostgreSQL module, and Kubernetes module share one version. The command also updates
+generator, and the PostgreSQL, Kubernetes and SSH modules share one version. The command also updates
 the MCP bundle manifest and writes each package's changelog.
 
 Commit the version changes on `main` and push the matching tag (for example,
 `git tag v0.9.2 && git push origin v0.9.2`). The tag workflow publishes
-`@sudohackin/toolring-mcp`, `@sudohackin/toolring-postgres`, and
-`@sudohackin/toolring-k8s` to npm using OIDC and
-attaches the three tested tarballs to the GitHub Release. Configure the npm trusted
+`@sudohackin/toolring-mcp`, `@sudohackin/toolring-postgres`,
+`@sudohackin/toolring-k8s`, and `@sudohackin/toolring-ssh` to npm using OIDC and
+attaches the four tested tarballs to the GitHub Release. Configure the npm trusted
 publisher for each package with repository `sudoHackIn/toolring` and workflow
 `release.yml`. If one publish job fails, rerun failed jobs to retry that package. Stable versions receive the `latest` dist-tag and prereleases
 receive `next`.

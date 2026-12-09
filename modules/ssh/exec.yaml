@@ -1,0 +1,15 @@
+modules:
+  ssh: "@sudohackin/toolring-ssh"
+
+connections:
+  logs:
+    module: ssh
+    host: logs.example.invalid
+    user: reader
+    allowArbitraryCommands: true
+
+bash-policy:
+  allowed-commands: []
+
+allow-unpublished-tools: true
+tools: []

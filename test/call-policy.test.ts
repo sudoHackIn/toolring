@@ -90,6 +90,7 @@ tools:
 
 test("the default scope restricts the generic caller while published tools enforce their own schemas", async t => {
   const cfg = parseConfig(`
+modules: { text: ./test/fixtures/text.mjs }
 allow-unpublished-tools: true
 call-policy:
   default: deny
@@ -125,7 +126,7 @@ tools:
 });
 
 test("a client without elicitation cannot execute a confirm-by-default call", async t => {
-  const cfg = parseConfig("allow-unpublished-tools: true\ncall-policy: {default: confirm}\ntools: []");
+  const cfg = parseConfig("modules: { text: ./test/fixtures/text.mjs }\nallow-unpublished-tools: true\ncall-policy: {default: confirm}\ntools: []");
   const server = await createServer(cfg);
   const client = new Client({ name: "test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -148,7 +149,7 @@ test("invalid policy fields and bindings fail configuration validation", () => {
     { call: "text.*", action: "allow", connection: "missing" },
   ]) {
     assert.throws(() => parseConfig(JSON.stringify({
-      tools: [], "call-policy": { rules: [{ call: "text.normalizeWhitespace", ...rule }] },
+      modules: { text: "./test/fixtures/text.mjs" }, tools: [], "call-policy": { rules: [{ call: "text.normalizeWhitespace", ...rule }] },
     })), /call-policy/);
   }
   assert.equal(moduleCallSchema.safeParse({ call: "text.*" }).success, false);

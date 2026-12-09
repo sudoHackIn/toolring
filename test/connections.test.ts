@@ -11,7 +11,7 @@ import { z } from "zod";
 import { parseConfig } from "../src/config.js";
 import { prepareConnections } from "../src/connections.js";
 import type { ConnectionContext, ConnectionDefinition } from "../src/module-contract.js";
-import { builtinModules, type ModuleRegistry } from "../src/modules.js";
+import { type ModuleRegistry } from "../src/modules.js";
 
 const cli = fileURLToPath(new URL("../src/index.js", import.meta.url));
 const example = new URL("../../examples/connections.yaml", import.meta.url);
@@ -40,7 +40,7 @@ test("validated settings initialize one client per alias and failures can retry"
   function status(_params: object, context: ConnectionContext<DemoClient>) {
     return context.connection.settings;
   }
-  const registry: ModuleRegistry = new Map([...builtinModules, ["services", async () => {
+  const registry: ModuleRegistry = new Map([["services", async () => {
     loads++;
     return { connection, status };
   }]]);

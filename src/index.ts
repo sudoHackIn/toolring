@@ -9,7 +9,7 @@ import { buildInputSchema } from "./schema.js";
 import { serveHttp } from "./http-server.js";
 import { packageVersion, runStdio } from "./server.js";
 import { callConfiguredTool, streamToStdout } from "./call.js";
-import { builtinModules, loadModuleRegistry, type ModuleRegistry } from "./modules.js";
+import { emptyRegistry, loadModuleRegistry, type ModuleRegistry } from "./modules.js";
 import { preparePlanners } from "./command-plan.js";
 import { prepareConnections } from "./connections.js";
 
@@ -223,7 +223,7 @@ async function main(): Promise<void> {
   }
   const { cmd, configPath: explicitPath, rest, dryRun, registryPath, connection, transport, stateless, host, port, tls } = parseArguments(argv);
   const configPath = explicitPath ?? discoverConfig(!cmd);
-  const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : builtinModules;
+  const registry = registryPath ? await withConsoleOnStderr(() => loadModuleRegistry(registryPath)) : emptyRegistry;
 
   // With no subcommand, start an MCP server on stdio.
   switch (cmd ?? "serve") {

@@ -17,10 +17,7 @@ export function isModulePackage(source: string): boolean {
     && !nodeBuiltins.includes(source);
 }
 
-export const builtinModules: ModuleRegistry = new Map<string, ModuleLoader>([
-  ["text", () => import("./modules/text.js")],
-  ["json", () => import("./modules/json.js")],
-]);
+export const emptyRegistry: ModuleRegistry = new Map();
 
 export function configDirectory(configPath?: string): string {
   return configPath ? path.dirname(path.resolve(configPath)) : process.cwd();
@@ -92,7 +89,7 @@ export function resolveModuleLoader(
   return async () => import(await resolveProfilePackage(source, configDir));
 }
 
-/** Load an operator-provided registry alongside the built-in modules. */
+/** Load an operator-provided registry. */
 export async function loadModuleRegistry(registryPath: string): Promise<ModuleRegistry> {
   const filename = path.resolve(registryPath);
   const { default: declared }: { default?: unknown } = await import(pathToFileURL(filename).href).catch(error => {
@@ -104,13 +101,10 @@ export async function loadModuleRegistry(registryPath: string): Promise<ModuleRe
     throw new Error(`Module registry ${filename} must default-export an object of module loaders.`);
   }
 
-  const registry = new Map(builtinModules);
+  const registry = new Map<string, ModuleLoader>();
   for (const [alias, load] of Object.entries(declared as Record<string, unknown>)) {
     if (!moduleAliasPattern.test(alias) || typeof load !== "function") {
       throw new Error(`Module registry ${filename}: expected a snake_case alias and a loader function for "${alias}".`);
-    }
-    if (registry.has(alias)) {
-      throw new Error(`Module registry ${filename}: alias "${alias}" is reserved for a built-in module.`);
     }
     registry.set(alias, load as ModuleLoader);
   }

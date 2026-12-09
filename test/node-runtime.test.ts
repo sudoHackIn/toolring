@@ -33,7 +33,10 @@ test("validates module references without loading their code", () => {
   assert.equal(parseConfig(config({ call: "local.getStatus" }, modules)).tools[0].call, "local.getStatus");
   assert.throws(() => parseConfig(config({ call: "local.getStatus" })), /unknown module alias "local"/);
   assert.throws(() => parseConfig(config({ call: "constructor.getStatus" })), /unknown module alias/);
-  assert.throws(() => parseConfig(config({ call: "text.normalizeWhitespace" }, { text: "./status.mjs" })), /reserved/);
+  for (const alias of ["text", "json", "ssh"]) {
+    assert.throws(() => parseConfig(config({ call: alias + ".run" })), /unknown module alias/);
+    assert.doesNotThrow(() => parseConfig(config({ call: alias + ".run" }, { [alias]: "./status.mjs" })));
+  }
   assert.throws(() => parseConfig(config({ call: "local.default" }, modules)), /named module export/);
   for (const fields of [
     { call: "local.nested.getStatus" },
@@ -93,14 +96,6 @@ test("Module, handler, and command tools work together over MCP stdio", { timeou
       { name: "absent", description: "Missing named export", call: "fixture.absent" },
       { name: "metadata", description: "Non-function export", call: "fixture.metadata" },
       {
-        name: "normalize", description: "Normalize whitespace", call: "text.normalizeWhitespace",
-        params: [{ name: "text", required: true }],
-      },
-      {
-        name: "format", description: "Format JSON", call: "json.format",
-        params: [{ name: "text", required: true }],
-      },
-      {
         name: "command", description: "Run a CLI tool", command: process.execPath,
         args: ["-e", "process.stdout.write('cli ok')"],
       },
@@ -111,7 +106,7 @@ test("Module, handler, and command tools work together over MCP stdio", { timeou
   for (const command of ["validate", "inspect"]) {
     const result = spawnSync(process.execPath, [cli, command, configPath], { cwd, encoding: "utf8", timeout: 5000 });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, command === "validate" ? /9 tool\(s\)/ : /demo_status.*status #1\.mjs/);
+    assert.match(result.stdout, command === "validate" ? /7 tool\(s\)/ : /demo_status.*status #1\.mjs/);
     if (command === "inspect") assert.match(result.stdout, /demo_summary.*fixture\.summary/);
   }
 
@@ -174,12 +169,6 @@ test("Module, handler, and command tools work together over MCP stdio", { timeou
     assert.equal(result.isError, true);
     assert.match(textOf(result), message);
   }
-  const normalized = await client.callTool({ name: "demo_normalize", arguments: { text: "  hello\nworld " } });
-  assert.equal(textOf(normalized), "hello world");
-  const formatted = await client.callTool({ name: "demo_format", arguments: { text: '{"hello":true}' } });
-  assert.equal(textOf(formatted), '{\n  "hello": true\n}');
-  const invalidJson = await client.callTool({ name: "demo_format", arguments: { text: "{" } });
-  assert.equal(invalidJson.isError, true);
   assert.equal(textOf(await client.callTool({ name: "demo_command" })), "cli ok");
   assert.equal(readFileSync(loaded, "utf8"), "loaded\n");
   assert.match(readStderr(), /status fixture loaded/);
@@ -318,7 +307,6 @@ tools:
 `;
   writeFileSync(path.join(profileDir, "tools.yaml"), profile);
   writeFileSync(path.join(profileDir, "collision.yaml"), `modules: { services: ./shadow.mjs }\n${profile}`);
-  writeFileSync(path.join(registryDir, "collision.mjs"), 'export default { text: () => import("./elsewhere.mjs") };');
   writeFileSync(path.join(registryDir, "bad.mjs"), 'export default { services: "@company/service-tools" };');
 
   function cliResult(...args: string[]) {
@@ -335,7 +323,6 @@ tools:
   for (const [message, ...args] of [
     [/unknown module alias "services"/, "validate", "tools.yaml"],
     [/reserved for a preloaded module/, "validate", "collision.yaml", "--registry", registryPath],
-    [/reserved for a built-in module/, "validate", "tools.yaml", "--registry", path.join(registryDir, "collision.mjs")],
     [/loader function/, "validate", "tools.yaml", "--registry", path.join(registryDir, "bad.mjs")],
     [/Cannot load module registry/, "validate", "tools.yaml", "--registry", path.join(registryDir, "missing.mjs")],
     [/requires a file path/, "validate", "tools.yaml", "--registry"],
@@ -365,7 +352,7 @@ tools:
   const live = await connect();
   assert.deepEqual((await live.client.listTools()).tools.map(tool => tool.name).sort(), ["app_status", "toolring_call", "toolring_catalog", "toolring_reload"]);
   const catalog = (args: Record<string, unknown>) => live.client.callTool({ name: "toolring_catalog", arguments: args });
-  assert.deepEqual(JSON.parse(textOf(await catalog({}))), { modules: ["json", "services", "text"] });
+  assert.deepEqual(JSON.parse(textOf(await catalog({}))), { modules: ["services"] });
   assert.ok((await catalog({ module: "./registry.mjs" })).isError);
   assert.throws(() => readFileSync(loaded), { code: "ENOENT" });
   assert.deepEqual(JSON.parse(textOf(await catalog({ module: "services" }))), {

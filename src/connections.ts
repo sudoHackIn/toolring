@@ -1,6 +1,6 @@
 import { ConfigError, moduleCalls, type ToolringConfig } from "./config.js";
 import type { ConnectionDefinition } from "./module-contract.js";
-import { builtinModules, configDirectory, resolveModuleLoader, splitModuleCall, type ModuleRegistry } from "./modules.js";
+import { emptyRegistry, configDirectory, resolveModuleLoader, splitModuleCall, type ModuleRegistry } from "./modules.js";
 
 export interface PreparedConnection {
   module: string;
@@ -20,7 +20,7 @@ export async function prepareConnections(
   opts: ConnectionOptions = {},
 ): Promise<Map<string, PreparedConnection>> {
   const configDir = configDirectory(opts.configPath);
-  const registry = opts.registry ?? builtinModules;
+  const registry = opts.registry ?? emptyRegistry;
   const modules = new Map<string, Record<string, unknown>>();
   const prepared = new Map<string, PreparedConnection>();
   const scope = Object.freeze({});
@@ -78,7 +78,7 @@ export async function validateConnectionToolCalls(
   opts: ConnectionOptions,
 ): Promise<void> {
   const configDir = configDirectory(opts.configPath);
-  const registry = opts.registry ?? builtinModules;
+  const registry = opts.registry ?? emptyRegistry;
   const modules = new Map([...prepared.values()].map(({ module, exports }) => [module, exports]));
   for (const tool of cfg.tools) {
     for (const [index, step] of moduleCalls(tool).entries()) {

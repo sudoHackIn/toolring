@@ -1,0 +1,35 @@
+{
+  "name": "@sudohackin/toolring-ssh",
+  "version": "0.14.0",
+  "description": "Stream configured remote commands and pipelines over OpenSSH in Toolring",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": "./dist/index.js",
+  "files": [
+    "dist",
+    "profile.yaml",
+    "exec.yaml"
+  ],
+  "dependencies": {
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@sudohackin/toolring-catalog-gen": "workspace:*",
+    "@sudohackin/toolring-mcp": "workspace:*",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.0"
+  },
+  "scripts": {
+    "build": "toolring-catalog-gen && tsc -p tsconfig.json",
+    "prepack": "pnpm run build",
+    "test": "pnpm run build && node --test test/ssh.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sudoHackIn/toolring.git",
+    "directory": "modules/ssh"
+  }
+}

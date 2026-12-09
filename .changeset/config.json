@@ -7,7 +7,8 @@
       "@sudohackin/toolring-mcp",
       "@sudohackin/toolring-catalog-gen",
       "@sudohackin/toolring-postgres",
-      "@sudohackin/toolring-k8s"
+      "@sudohackin/toolring-k8s",
+      "@sudohackin/toolring-ssh"
     ]
   ],
   "linked": [],
